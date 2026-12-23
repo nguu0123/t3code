@@ -436,7 +436,11 @@ export interface ResolvedNvimBinding {
   readonly def: NvimBindingDefinition;
 }
 
+const resolvedBindingsCache = new WeakMap<NvimStoredConfig, ReadonlyArray<ResolvedNvimBinding>>();
+
 export function resolveNvimBindings(config: NvimStoredConfig): ReadonlyArray<ResolvedNvimBinding> {
+  const cached = resolvedBindingsCache.get(config);
+  if (cached !== undefined) return cached;
   const resolved: ResolvedNvimBinding[] = [];
   for (const def of NVIM_BINDING_DEFINITIONS) {
     const hasOverride = Object.hasOwn(config.overrides, def.id);
@@ -462,6 +466,7 @@ export function resolveNvimBindings(config: NvimStoredConfig): ReadonlyArray<Res
       });
     }
   }
+  resolvedBindingsCache.set(config, resolved);
   return resolved;
 }
 
