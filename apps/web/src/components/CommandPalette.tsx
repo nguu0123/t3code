@@ -62,6 +62,7 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   AppWindowIcon,
+  PieChartIcon,
   ArrowLeftIcon,
   BotIcon,
   BugIcon,
@@ -1878,6 +1879,16 @@ function OpenCommandPaletteDialog(props: {
       icon: <BotIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
         useRightPanelStore.getState().open(threadRef, "subagents");
+      },
+    });
+    actionItems.push({
+      kind: "action",
+      value: "action:open-thread-context",
+      searchTerms: ["context", "tokens", "usage", "cache", "window", "breakdown", "panel"],
+      title: gt`Show context`,
+      icon: <PieChartIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        useRightPanelStore.getState().open(threadRef, "context");
       },
     });
   }
