@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
 import {
   deriveLatestContextWindowSnapshot,
@@ -7,7 +8,7 @@ import {
 } from "@t3tools/client-runtime/state/context-window";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { DownloadIcon } from "lucide-react";
+import { DownloadIcon, RefreshCwIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { useTheme } from "~/hooks/useTheme";
@@ -15,16 +16,19 @@ import { observeResize } from "~/lib/observeResize";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { cn } from "~/lib/utils";
 import { useProject, useThreadProjection } from "~/state/entities";
+import { orchestrationEnvironment } from "~/state/orchestration";
+import { useEnvironmentQuery } from "~/state/query";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "~/state/server";
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { Button } from "~/components/ui/button";
 import { ScrollArea } from "~/components/ui/scroll-area";
+import { Spinner } from "~/components/ui/spinner";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 
 import {
   analyzeThreadContext,
   computeSmallCategorySet,
   formatContextTokens,
+  mergeContextProjections,
   type ContextItemDetail,
   type ContextSnapshot,
 } from "./contextAnalyzer";
@@ -108,9 +112,13 @@ function downloadContextSnapshotJson(snapshot: ContextSnapshot, ownerWindow: Win
 export function ContextPanelView({
   snapshot,
   theme,
+  loadingFullHistory = false,
+  onRefreshFullHistory,
 }: {
   readonly snapshot: ContextSnapshot;
   readonly theme: "light" | "dark";
+  readonly loadingFullHistory?: boolean;
+  readonly onRefreshFullHistory?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const ownerWindow = useOwnerWindow();
@@ -155,7 +163,7 @@ export function ContextPanelView({
 
   const cacheActive = timeMode === "cache";
   const cacheLow = snapshot.cacheStepCount >= 3 && snapshot.sessCachePct < 50;
-  const inlineCache = snapshot.hasCacheData && innerWidth >= 380;
+  const inlineCache = snapshot.hasCacheData && innerWidth >= 420;
   const stackCache = snapshot.hasCacheData && !inlineCache;
   const narrowTok = innerWidth < 260;
 
@@ -207,12 +215,12 @@ export function ContextPanelView({
             type="button"
             onClick={() => setTimeMode(cacheActive ? "added" : "cache")}
             className={cn(
-              "inline-flex cursor-pointer items-center rounded px-1 text-xs tabular-nums transition-colors outline-none hover:bg-accent/60 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+              "inline-flex cursor-pointer items-center rounded-md border px-1.5 py-0.5 text-2xs tabular-nums transition-colors outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
               cacheLow
-                ? "text-warning-foreground"
+                ? "border-warning/40 bg-warning-surface/50 text-warning-foreground"
                 : cacheActive
-                  ? "font-medium text-foreground"
-                  : "text-muted-foreground/80",
+                  ? "border-border bg-accent font-medium text-foreground"
+                  : "border-border/60 bg-muted/45 text-muted-foreground hover:bg-accent/60 hover:text-foreground",
             )}
           />
         }
@@ -251,45 +259,57 @@ export function ContextPanelView({
   return (
     <div ref={containerRef} className="flex h-full min-h-0 flex-col bg-background">
       <ScrollArea className="min-h-0 flex-1">
-        <div className="flex flex-col gap-3 pt-3 pb-5" style={{ paddingInline: padX }}>
-          {/* 1. HEADER + STACKED WINDOW RAIL */}
-          <header className="flex flex-col gap-2">
+        <div className="flex flex-col gap-3.5 pt-3 pb-6" style={{ paddingInline: padX }}>
+          {/* 1. SUMMARY CARD + STACKED WINDOW RAIL */}
+          <header className="flex flex-col gap-2.5 rounded-xl border border-border/70 bg-card/55 px-3.5 py-3">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
-                <ContextRingGlyph percentage={snapshot.usagePct} size={16} strokeWidth={2} />
-                <span className="text-base leading-5 font-medium tracking-tight tabular-nums text-foreground">
+              <div className="flex min-w-0 items-center gap-2 overflow-hidden">
+                <ContextRingGlyph percentage={snapshot.usagePct} size={18} strokeWidth={2.2} />
+                <span className="text-base leading-5 font-semibold tracking-tight tabular-nums text-foreground">
                   {snapshot.usagePct !== null
                     ? `${prefix}${snapshot.usagePct}%`
                     : `${prefix}${formatContextTokens(snapshot.activeTok)}`}
                 </span>
                 {tokLabel ? (
-                  <>
-                    <span
-                      className="size-0.5 shrink-0 rounded-full bg-muted-foreground/50"
-                      aria-hidden
-                    />
-                    <span className="truncate text-xs leading-4 tabular-nums text-muted-foreground">
-                      {tokLabel}
-                    </span>
-                  </>
+                  <span className="truncate text-xs leading-4 tabular-nums text-muted-foreground">
+                    {tokLabel}
+                  </span>
                 ) : null}
-                {inlineCache ? (
-                  <>
-                    <span
-                      className="size-0.5 shrink-0 rounded-full bg-muted-foreground/50"
-                      aria-hidden
-                    />
-                    {cacheButton}
-                  </>
-                ) : null}
+                {inlineCache ? cacheButton : null}
                 {snapshot.overflow ? (
-                  <span className="shrink-0 text-2xs font-medium text-error-foreground">
+                  <span className="shrink-0 rounded-md bg-error-surface px-1.5 py-0.5 text-2xs font-medium text-error-foreground">
                     {gt`Over limit`}
                   </span>
                 ) : null}
               </div>
 
               <div className="flex shrink-0 items-center gap-0.5">
+                {loadingFullHistory ? (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={<span className="inline-flex size-6 items-center justify-center" />}
+                    >
+                      <Spinner size="xs" />
+                    </TooltipTrigger>
+                    <TooltipPopup side="bottom">{gt`Loading full turn history…`}</TooltipPopup>
+                  </Tooltip>
+                ) : onRefreshFullHistory ? (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label={gt`Refresh full context history`}
+                          onClick={onRefreshFullHistory}
+                        />
+                      }
+                    >
+                      <RefreshCwIcon className="size-3.5" />
+                    </TooltipTrigger>
+                    <TooltipPopup side="bottom">{gt`Refresh full history`}</TooltipPopup>
+                  </Tooltip>
+                ) : null}
                 <Button
                   size="xs"
                   variant={rawOpen ? "secondary" : "ghost"}
@@ -325,14 +345,21 @@ export function ContextPanelView({
               isHovering={hoveredCat !== null}
             />
 
-            {stackCache ? (
-              <div className="flex items-center justify-between gap-2">{cacheButton}</div>
+            {stackCache || snapshot.setupSummary.modelLabel ? (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {stackCache ? cacheButton : <span />}
+                {snapshot.setupSummary.modelLabel ? (
+                  <span className="truncate text-2xs text-muted-foreground/80">
+                    {snapshot.setupSummary.modelLabel}
+                  </span>
+                ) : null}
+              </div>
             ) : null}
           </header>
 
           {/* 2. EMPTY / CONTENT */}
           {!hasContent ? (
-            <div className="flex flex-col items-center justify-center gap-1 rounded-md border border-border/60 bg-muted/20 px-4 py-8 text-center">
+            <div className="flex flex-col items-center justify-center gap-1 rounded-xl border border-border/60 bg-card/40 px-4 py-8 text-center">
               <p className="text-xs font-medium text-foreground">{gt`No context usage yet`}</p>
               <p className="text-xs text-muted-foreground">
                 {gt`Send a message to inspect token distribution, cache hits, and turn growth.`}
@@ -354,7 +381,7 @@ export function ContextPanelView({
               ) : null}
 
               {suppressed && snapshot.reconcile.kind === "mismatch" ? (
-                <div className="rounded-md border border-warning/40 bg-warning-surface/40 px-3 py-2 text-2xs text-warning-foreground">
+                <div className="rounded-xl border border-warning/40 bg-warning-surface/40 px-3 py-2 text-2xs text-warning-foreground">
                   {gt`Visible turn estimates exceed reported prompt tokens by ${snapshot.reconcile.overPct}%. Showing raw estimates below.`}
                 </div>
               ) : null}
@@ -438,19 +465,37 @@ export function ThreadContextPanel({ threadRef }: { readonly threadRef: ScopedTh
   const gt = useGT();
   const { resolvedTheme } = useTheme();
   const envThread = useThreadProjection(threadRef);
-  const projection = envThread?.projection ?? null;
+  const liveProjection = envThread?.projection ?? null;
+
+  // Fetch the uncompacted full thread snapshot on demand while the Context tab is open so
+  // deferred work items, tool outputs, and older epoch turns are included in the breakdown.
+  const fullSnapshotQuery = useEnvironmentQuery(
+    orchestrationEnvironment.fullThreadSnapshot({
+      environmentId: threadRef.environmentId,
+      input: { threadId: threadRef.threadId },
+    }),
+  );
+
   const project = useProject(
-    projection ? scopeProjectRef(threadRef.environmentId, projection.thread.projectId) : null,
+    liveProjection
+      ? scopeProjectRef(threadRef.environmentId, liveProjection.thread.projectId)
+      : null,
   );
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(threadRef.environmentId));
   const rawProviders =
     useAtomValue(serverEnvironment.providersValueAtom(threadRef.environmentId)) ??
     EMPTY_SERVER_PROVIDERS;
 
+  const fullProjection = fullSnapshotQuery.data?.projection ?? null;
+  const projection = liveProjection
+    ? mergeContextProjections(fullProjection, liveProjection)
+    : fullProjection;
+
   if (projection === null) {
     return (
-      <div className="flex h-full items-center justify-center p-6 text-xs text-muted-foreground">
-        {gt`Loading thread context…`}
+      <div className="flex h-full items-center justify-center gap-2 p-6 text-xs text-muted-foreground">
+        <Spinner size="sm" />
+        <span>{gt`Loading thread context…`}</span>
       </div>
     );
   }
@@ -487,5 +532,12 @@ export function ThreadContextPanel({ threadRef }: { readonly threadRef: ScopedTh
     modelLabel: projection.thread.modelSelection.model,
   });
 
-  return <ContextPanelView snapshot={snapshot} theme={resolvedTheme} />;
+  return (
+    <ContextPanelView
+      snapshot={snapshot}
+      theme={resolvedTheme}
+      loadingFullHistory={fullSnapshotQuery.isPending}
+      onRefreshFullHistory={fullSnapshotQuery.refresh}
+    />
+  );
 }

@@ -33,21 +33,14 @@ export function focusMatchesCategory(
   return focus === SMALL_CATEGORY_KEY ? smallSet.has(catId) : focus === catId;
 }
 
-export function hatchBackgroundStyle(palette: ContextPalette): string {
-  const color = encodeURIComponent(palette.textFaintHex);
-  return `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='6' viewBox='0 0 6 6'%3E%3Cpath d='M-1,1 l2,-2 M0,6 l6,-6 M5,7 l2,-2' stroke='${color}' stroke-width='0.95' opacity='0.38'/%3E%3C/svg%3E")`;
-}
+export const CONTEXT_HATCH_BG =
+  "repeating-linear-gradient(-45deg, transparent 0 4px, color-mix(in oklab, var(--muted-foreground) 16%, transparent) 4px 5px)";
 
-function dotMatrixBackgroundStyle(palette: ContextPalette): string {
-  const color = encodeURIComponent(palette.dark ? palette.layer3Hex : palette.borderBaseHex);
-  const opacity = palette.dark ? "0.72" : "0.58";
-  return `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='6' viewBox='0 0 6 6'%3E%3Crect x='2' y='2' width='1.6' height='1.6' fill='${color}' opacity='${opacity}'/%3E%3C/svg%3E")`;
-}
+const CONTEXT_DOT_GRID_BG =
+  "radial-gradient(color-mix(in oklab, var(--muted-foreground) 22%, transparent) 1px, transparent 1px)";
 
-function sheenBackgroundStyle(palette: ContextPalette): string {
-  const topOp = palette.dark ? "0.065" : "0.24";
-  return `linear-gradient(to bottom, rgba(255,255,255,${topOp}) 0%, rgba(255,255,255,0) 55%)`;
-}
+const CONTEXT_TILE_SHEEN_BG =
+  "linear-gradient(to bottom, color-mix(in oklab, var(--foreground) 5%, transparent) 0%, transparent 55%)";
 
 export function ContextShareBar({
   snapshot,
@@ -70,7 +63,7 @@ export function ContextShareBar({
       : Math.max(1, snapshot.activeTok);
 
   if (suppressed || snapshot.activeTok <= 0) {
-    return <div className="h-1 w-full rounded-xs bg-muted/60" aria-hidden />;
+    return <div className="h-1.5 w-full rounded-full bg-muted/60" aria-hidden />;
   }
 
   const segments: Array<{ readonly cat: ContextCategoryId; readonly value: number }> = [];
@@ -93,23 +86,23 @@ export function ContextShareBar({
   const notchPct = hasNotch ? (snapshot.compactionTrigger! / railDenom) * 100 : 0;
 
   const bar = (
-    <div className="relative flex h-2.5 w-full items-center">
-      <div className="flex h-1 w-full items-center gap-0.25 overflow-hidden rounded-xs bg-muted/60">
+    <div className="relative flex h-3 w-full items-center">
+      <div className="flex h-1.5 w-full items-center gap-0.5 overflow-hidden rounded-full bg-muted-foreground/15">
         {segments.map((seg) => {
           const hi = focusMatchesCategory(focusKey, seg.cat, smallSet);
           const dim = focusKey !== null && !hi;
           const tone = palette.cats[seg.cat];
           const fillColor =
             seg.cat === "unattributed"
-              ? palette.layer3Hex
+              ? "color-mix(in oklab, var(--muted-foreground) 42%, var(--card))"
               : hi
-                ? palette.textStrongHex
-                : tone.dotHex;
-          const opacity = dim ? (isHovering ? 0.36 : 0.28) : hi ? 1 : 0.92;
+                ? palette.textStrong
+                : tone.dotColor;
+          const opacity = dim ? (isHovering ? 0.35 : 0.25) : hi ? 1 : 0.92;
           return (
             <span
               key={seg.cat}
-              className="h-full rounded-xs transition-opacity duration-150"
+              className="h-full min-w-0.5 rounded-xs transition-opacity duration-150 first:rounded-l-full last:rounded-r-full"
               style={{
                 flexGrow: seg.value,
                 flexBasis: 0,
@@ -124,7 +117,7 @@ export function ContextShareBar({
       {hasNotch ? (
         <span
           aria-hidden
-          className="pointer-events-none absolute top-0 bottom-0 w-0.5 -translate-x-1/2 rounded-full bg-muted-foreground/85"
+          className="pointer-events-none absolute top-0 bottom-0 w-px -translate-x-1/2 rounded-full bg-foreground/75"
           style={{ left: `${notchPct}%` }}
         />
       ) : null}
@@ -236,7 +229,7 @@ export function ContextTreemap({
             id: "c-unattributed",
             cat: "unattributed",
             styleCat: "unattributed",
-            label: gt`Setup & system`,
+            label: gt`System & overhead`,
             value: snapshot.unattributedTok,
             share: snapshot.unattributedTok / mapDenom,
             isSmall: false,
@@ -246,10 +239,8 @@ export function ContextTreemap({
       : null;
 
   const root = layoutTreemapWithTrailing(knownItems, trailingItem);
-  const mapW = Math.max(200, innerWidth - 8);
-  const mapH = innerWidth >= 460 ? 102 : 92;
-  const sheenBg = sheenBackgroundStyle(palette);
-  const hatchBg = hatchBackgroundStyle(palette);
+  const mapW = Math.max(200, innerWidth - 10);
+  const mapH = innerWidth >= 460 ? 104 : 94;
 
   function renderNode(
     node: TreemapNode<TreemapTileData>,
@@ -298,15 +289,8 @@ export function ContextTreemap({
     const isDim = focus !== null && !isFocused;
     const dimKind = !isDim ? 0 : hoveredCat !== null ? 2 : 1;
     const dimAlpha = dimKind === 2 ? 0.62 : dimKind === 1 ? 0.42 : 1;
-    const fillHex =
-      dimKind === 2 ? tone.fillDimHoverHex : dimKind === 1 ? tone.fillDimSelHex : tone.fillHex;
-    const borderColor = isFocused
-      ? palette.borderStrongHex
-      : dimKind === 2
-        ? palette.borderDimHoverHex
-        : dimKind === 1
-          ? palette.borderDimSelHex
-          : palette.borderBaseHex;
+    const fillColor =
+      dimKind === 2 ? tone.tileDimHoverBg : dimKind === 1 ? tone.tileDimSelBg : tone.tileBg;
 
     const pctText = `${pfx}${formatContextPercent(tile.share)}`;
     const tokText = `${pfx}${formatContextTokens(tile.value)}`;
@@ -320,7 +304,7 @@ export function ContextTreemap({
               aria-label={`${tile.label} ${tokText} (${pctText})`}
               aria-pressed={isPinned}
               className={cn(
-                "group relative min-h-0 min-w-0 cursor-pointer p-0.25 text-left outline-none focus-visible:z-10 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+                "group relative min-h-0 min-w-0 cursor-pointer p-0.5 text-left outline-none focus-visible:z-10 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
                 parentDir === "row" ? "h-full" : parentDir === "col" ? "w-full" : "h-full w-full",
               )}
               style={parentDir ? { flexGrow: node.flexGrow, flexBasis: 0 } : undefined}
@@ -331,11 +315,17 @@ export function ContextTreemap({
           }
         >
           <span
-            className="relative block h-full w-full overflow-hidden rounded-sm transition-colors duration-150"
+            className={cn(
+              "relative block h-full w-full overflow-hidden rounded-md border transition-colors duration-150",
+              isPinned
+                ? "border-foreground/45"
+                : isFocused
+                  ? "border-foreground/30"
+                  : "border-border/75 hover:border-foreground/25",
+            )}
             style={{
-              backgroundColor: fillHex,
-              backgroundImage: tile.isOther ? hatchBg : sheenBg,
-              boxShadow: `inset 0 0 0 ${isPinned ? 1 : isFocused ? 0.75 : 0.5}px ${borderColor}`,
+              backgroundColor: fillColor,
+              backgroundImage: tile.isOther ? CONTEXT_HATCH_BG : CONTEXT_TILE_SHEEN_BG,
             }}
           >
             {showCompactIcon ? (
@@ -344,15 +334,15 @@ export function ContextTreemap({
                   <ContextCategoryIcon
                     category={tile.styleCat}
                     className="size-3 shrink-0"
-                    color={tile.isOther ? palette.textMutedHex : tone.iconHex}
+                    color={tile.isOther ? palette.textMuted : tone.iconColor}
                     opacity={dimAlpha}
                   />
                   <span
-                    className="truncate text-xs leading-3.5 font-medium tracking-tight tabular-nums"
-                    style={{
-                      color: tile.isOther ? palette.textMutedHex : palette.textStrongHex,
-                      opacity: dimAlpha,
-                    }}
+                    className={cn(
+                      "truncate text-xs leading-3.5 font-medium tracking-tight tabular-nums",
+                      tile.isOther ? "text-muted-foreground" : "text-foreground",
+                    )}
+                    style={{ opacity: dimAlpha }}
                   >
                     {pctText}
                   </span>
@@ -362,7 +352,7 @@ export function ContextTreemap({
                   <ContextCategoryIcon
                     category={tile.styleCat}
                     className="size-3.5 shrink-0"
-                    color={tile.isOther ? palette.textMutedHex : tone.iconHex}
+                    color={tile.isOther ? palette.textMuted : tone.iconColor}
                     opacity={dimAlpha}
                   />
                 </span>
@@ -380,12 +370,12 @@ export function ContextTreemap({
                   <ContextCategoryIcon
                     category={tile.styleCat}
                     className="size-3 shrink-0"
-                    color={tile.isOther ? palette.textMutedHex : tone.iconHex}
+                    color={tile.isOther ? palette.textMuted : tone.iconColor}
                     opacity={dimAlpha}
                   />
                   <span
-                    className="truncate text-2xs leading-3.5 font-medium tracking-tight"
-                    style={{ color: palette.textStrongHex, opacity: dimAlpha }}
+                    className="truncate text-2xs leading-3.5 font-medium tracking-tight text-foreground"
+                    style={{ opacity: dimAlpha }}
                   >
                     {tile.label}
                   </span>
@@ -396,20 +386,17 @@ export function ContextTreemap({
                       className={cn(
                         "truncate tabular-nums",
                         tall
-                          ? "text-sm leading-4 font-medium tracking-tight"
-                          : "text-2xs leading-3.25",
+                          ? "text-sm leading-4 font-medium tracking-tight text-foreground"
+                          : "text-2xs leading-3.25 text-muted-foreground",
                       )}
-                      style={{
-                        color: tall ? palette.textStrongHex : palette.textMutedHex,
-                        opacity: dimAlpha,
-                      }}
+                      style={{ opacity: dimAlpha }}
                     >
                       {pctText}
                     </span>
                     {tall ? (
                       <span
-                        className="truncate text-3xs leading-3.5 tabular-nums"
-                        style={{ color: palette.textFaintHex, opacity: dimAlpha }}
+                        className="truncate text-3xs leading-3.5 tabular-nums text-muted-foreground/80"
+                        style={{ opacity: dimAlpha }}
                       >
                         {tokText}
                       </span>
@@ -436,13 +423,10 @@ export function ContextTreemap({
 
   return (
     <section className="flex flex-col gap-1.5">
-      <div className="flex h-5 items-center justify-between">
-        <h3 className="text-xs text-muted-foreground">{gt`Context used`}</h3>
+      <div className="flex items-center justify-between">
+        <h3 className="text-xs font-medium text-muted-foreground">{gt`Context used`}</h3>
       </div>
-      <div
-        className="w-full rounded-lg border border-border/60 p-0.75"
-        style={{ backgroundColor: palette.layer1Hex }}
-      >
+      <div className="w-full rounded-xl border border-border/70 bg-card/55 p-1">
         <div className="w-full" style={{ height: mapH }}>
           {root ? renderNode(root, null, "tm") : null}
         </div>
@@ -481,13 +465,12 @@ export function ContextTemporalChart({
   const gt = useGT();
   const steps = snapshot.steps;
   const n = steps.length;
-  const chartH = 44;
-  const padT = 3;
-  const padB = 1;
+  const chartH = 48;
+  const padT = 4;
+  const padB = 2;
   const innerH = chartH - padT - padB;
   const maxCols = innerWidth >= 500 ? 44 : innerWidth >= 360 ? 32 : 24;
   const cols = Math.max(1, Math.min(maxCols, n));
-  const dotBg = dotMatrixBackgroundStyle(palette);
 
   const firstIdx = n > 0 ? steps[0]!.index : 1;
   const lastIdx = n > 0 ? steps[n - 1]!.index : 0;
@@ -501,7 +484,6 @@ export function ContextTemporalChart({
         ? gt`Total context`
         : gt`Cache hit rate`;
 
-  // Compute Added bins.
   const addedBins: AddedBin[] = [];
   let addedPeak = 1;
   let addedPeakIdx = 0;
@@ -527,7 +509,7 @@ export function ContextTemporalChart({
         const isStart = i === 0 && st.index === 1;
         const add = Math.max(0, isStart ? st.prompt : st.delta);
         sumPos += add;
-        const cat = isStart ? st.primaryCat : st.primaryCat;
+        const cat = st.primaryCat;
         catSums.set(cat, (catSums.get(cat) ?? 0) + (add || 1));
         catSet.add(cat);
         if (smallSet.has(cat)) hasSmall = true;
@@ -582,7 +564,6 @@ export function ContextTemporalChart({
     }
   }
 
-  // Compute Cache bins.
   const cacheBins: Array<{
     readonly key: string;
     readonly pct: number;
@@ -617,7 +598,6 @@ export function ContextTemporalChart({
     }
   }
 
-  // Compute Total SVG curve geometry.
   let totalCurve: {
     readonly segments: ReadonlyArray<{
       readonly areaPoints: string;
@@ -693,9 +673,13 @@ export function ContextTemporalChart({
 
   return (
     <section className="flex flex-col gap-1.5">
-      <div className="flex h-5 items-center justify-between gap-2">
-        <h3 className="text-xs text-muted-foreground">{sectionTitle}</h3>
-        <div className="flex items-center gap-0.5" role="tablist" aria-label={gt`Chart view`}>
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-xs font-medium text-muted-foreground">{sectionTitle}</h3>
+        <div
+          className="inline-flex items-center rounded-lg border border-border/60 bg-muted/45 p-0.5"
+          role="tablist"
+          aria-label={gt`Chart view`}
+        >
           {(
             [
               ["added", gt`Added`],
@@ -712,10 +696,10 @@ export function ContextTemporalChart({
                 aria-selected={active}
                 onClick={() => onModeChange(id)}
                 className={cn(
-                  "h-4.5 cursor-pointer rounded-xs px-1.5 text-2xs leading-3.5 transition-colors outline-none hover:bg-accent/60 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+                  "h-5 cursor-pointer rounded-md px-2 text-2xs leading-none transition-colors outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
                   active
-                    ? "font-medium text-foreground/90"
-                    : "text-muted-foreground/55 hover:text-muted-foreground",
+                    ? "bg-background font-medium text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground",
                 )}
               >
                 {label}
@@ -725,13 +709,14 @@ export function ContextTemporalChart({
         </div>
       </div>
 
-      <div
-        className="flex flex-col gap-1 rounded-md border border-border/60 px-2.5 pt-2 pb-1.5"
-        style={{ backgroundColor: palette.layer1Hex }}
-      >
+      <div className="flex flex-col gap-1.5 rounded-xl border border-border/70 bg-card/55 px-3 pt-2.5 pb-2">
         <div
-          className="relative w-full overflow-hidden"
-          style={{ height: chartH, backgroundImage: dotBg }}
+          className="relative w-full overflow-hidden rounded-md"
+          style={{
+            height: chartH,
+            backgroundImage: CONTEXT_DOT_GRID_BG,
+            backgroundSize: "6px 6px",
+          }}
         >
           {mode === "added" ? (
             <div
@@ -756,8 +741,8 @@ export function ContextTemporalChart({
                     : bin.catSet.has(focusKey as ContextCategoryId) || bin.catId === focusKey);
                 const isDim = focusKey !== null && !isHi;
                 const tone = palette.cats[bin.catId];
-                const barFill = isHi ? palette.textStrongHex : tone.dotHex;
-                const opacity = isDim ? 0.3 : isHi || isPeak ? 0.96 : 0.78;
+                const barFill = isHi ? palette.textStrong : tone.dotColor;
+                const opacity = isDim ? 0.28 : isHi || isPeak ? 0.96 : 0.78;
                 return (
                   <Tooltip key={bin.key}>
                     <TooltipTrigger
@@ -790,20 +775,20 @@ export function ContextTemporalChart({
                 const fill =
                   bin.pct <= 0.01
                     ? bin.isFirst
-                      ? palette.layer3Hex
-                      : palette.warningHex
+                      ? "color-mix(in oklab, var(--muted-foreground) 40%, var(--card))"
+                      : palette.warningColor
                     : bin.isMiss
-                      ? palette.warningHex
-                      : palette.textMutedHex;
+                      ? palette.warningColor
+                      : "color-mix(in oklab, var(--foreground) 72%, var(--muted-foreground))";
                 const opacity =
                   bin.pct <= 0.01
                     ? bin.isFirst
-                      ? 0.7
+                      ? 0.65
                       : 0.85
                     : bin.isMiss
                       ? 0.85
                       : bin.pct >= 0.9
-                        ? 0.88
+                        ? 0.9
                         : 0.65;
                 return (
                   <Tooltip key={bin.key}>
@@ -831,13 +816,13 @@ export function ContextTemporalChart({
             <svg
               viewBox={`0 0 480 ${chartH}`}
               preserveAspectRatio="none"
-              className="h-full w-full"
+              className="h-full w-full text-foreground"
               aria-hidden
             >
               <defs>
                 <linearGradient id="t3-ctx-total-area" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor={palette.textStrongHex} stopOpacity="0.16" />
-                  <stop offset="100%" stopColor={palette.textStrongHex} stopOpacity="0" />
+                  <stop offset="0%" stopColor="currentColor" stopOpacity="0.18" />
+                  <stop offset="100%" stopColor="currentColor" stopOpacity="0" />
                 </linearGradient>
               </defs>
               {totalCurve.triggerY !== null ? (
@@ -846,10 +831,10 @@ export function ContextTemporalChart({
                   y1={totalCurve.triggerY}
                   x2={475}
                   y2={totalCurve.triggerY}
-                  stroke={palette.textFaintHex}
+                  stroke="currentColor"
                   strokeWidth={0.75}
                   strokeDasharray="3,4"
-                  opacity={0.7}
+                  opacity={0.45}
                 />
               ) : null}
               {totalCurve.dividers.map((bx) => (
@@ -859,10 +844,10 @@ export function ContextTemporalChart({
                   y1={6}
                   x2={bx}
                   y2={chartH - 3}
-                  stroke={palette.textFaintHex}
+                  stroke="currentColor"
                   strokeWidth={0.75}
                   strokeDasharray="2,2"
-                  opacity={0.7}
+                  opacity={0.45}
                 />
               ))}
               {totalCurve.segments.map((seg) => (
@@ -871,7 +856,7 @@ export function ContextTemporalChart({
                   <polyline
                     points={seg.linePoints}
                     fill="none"
-                    stroke={palette.textStrongHex}
+                    stroke="currentColor"
                     strokeWidth={1.5}
                     strokeLinejoin="round"
                     strokeLinecap="round"
@@ -883,7 +868,7 @@ export function ContextTemporalChart({
                   cx={totalCurve.endPoint.x}
                   cy={totalCurve.endPoint.y}
                   r={2.8}
-                  fill={palette.textStrongHex}
+                  fill="currentColor"
                 />
               ) : null}
             </svg>

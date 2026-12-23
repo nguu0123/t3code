@@ -152,7 +152,7 @@ export function ContextRawDialog({
                           <ContextCategoryIcon
                             category={item.category}
                             className="size-3.5 shrink-0"
-                            color={tone.iconHex}
+                            color={tone.iconColor}
                           />
                           <div className="min-w-0 flex-1">
                             <div className="truncate text-xs font-medium text-foreground">

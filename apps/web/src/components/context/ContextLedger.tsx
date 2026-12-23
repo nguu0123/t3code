@@ -1,5 +1,5 @@
 import { useGT, useMessages } from "gt-react";
-import { ChevronRightIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
 
 import { cn } from "~/lib/utils";
 
@@ -12,7 +12,7 @@ import {
   type ContextSnapshot,
 } from "./contextAnalyzer";
 import { ContextCategoryIcon } from "./ContextCategoryIcon";
-import { bucketDisplayLabel, focusMatchesCategory, hatchBackgroundStyle } from "./ContextCharts";
+import { bucketDisplayLabel, CONTEXT_HATCH_BG, focusMatchesCategory } from "./ContextCharts";
 import { SMALL_CATEGORY_KEY, type ContextCategoryId, type ContextPalette } from "./contextPalette";
 
 export function ContextLedgerSection({
@@ -53,7 +53,7 @@ export function ContextLedgerSection({
   const gt = useGT();
   const m = useMessages();
   const wide = innerWidth >= 420;
-  const barW = Math.max(44, Math.min(116, Math.round(innerWidth * (wide ? 0.22 : 0.16))));
+  const barW = Math.max(44, Math.min(112, Math.round(innerWidth * (wide ? 0.22 : 0.16))));
   const focus = hoveredCat ?? selectedCat;
   const suppressed = snapshot.reconcile.kind === "mismatch";
   const denom = Math.max(1, snapshot.activeTok);
@@ -61,7 +61,6 @@ export function ContextLedgerSection({
     includeFooterRows &&
     snapshot.reconcile.kind === "under" &&
     snapshot.unattributedTok >= Math.max(400, denom * 0.015);
-  const hatchBg = hatchBackgroundStyle(palette);
 
   const displaySubtotal = subtotal + (hasOtherRow ? snapshot.unattributedTok : 0);
 
@@ -71,21 +70,21 @@ export function ContextLedgerSection({
 
   return (
     <section className="flex flex-col gap-1.5">
-      <div className="flex h-5 items-center justify-between">
-        <h3 className="text-xs text-muted-foreground">{title}</h3>
-        <span className="text-2xs tabular-nums text-muted-foreground/75">
+      <div className="flex items-center justify-between">
+        <h3 className="text-xs font-medium text-muted-foreground">{title}</h3>
+        <span className="text-2xs tabular-nums text-muted-foreground/80">
           {isEstimated ? "~" : ""}
           {formatContextTokens(displaySubtotal)}
         </span>
       </div>
 
-      <div className="overflow-hidden rounded-md border border-border/70 bg-background">
+      <div className="overflow-hidden rounded-xl border border-border/70 bg-card/55">
         {buckets.map((bucket, idx) => {
           const isSel = selectedCat === bucket.id;
           const isSelGroup = selectedCat === SMALL_CATEGORY_KEY && smallSet.has(bucket.id);
           const isFocus = focusMatchesCategory(focus, bucket.id, smallSet);
           const isDim = focus !== null && !isFocus;
-          const dimAlpha = !isDim ? 1 : hoveredCat !== null ? 0.68 : 0.52;
+          const dimAlpha = !isDim ? 1 : hoveredCat !== null ? 0.65 : 0.5;
           const tone = palette.cats[bucket.id];
           const ratio = suppressed ? 0 : Math.max(0, Math.min(1, bucket.displayTok / denom));
           const fw = Math.round(ratio * barW);
@@ -121,20 +120,24 @@ export function ContextLedgerSection({
                   if (canOpen) onToggleSelect(bucket.id);
                 }}
                 className={cn(
-                  "flex h-7 w-full items-center gap-2 px-3 text-left transition-colors outline-none focus-visible:bg-accent/60",
-                  canOpen ? "cursor-pointer hover:bg-accent/50" : "cursor-default",
-                  isSel || isSelGroup ? "bg-muted/50" : isFocus ? "bg-accent/40" : "bg-transparent",
+                  "flex h-8 w-full items-center gap-2 px-3 text-left transition-colors outline-none focus-visible:bg-accent/60",
+                  canOpen ? "cursor-pointer hover:bg-accent/55" : "cursor-default",
+                  isSel || isSelGroup
+                    ? "bg-accent/45"
+                    : isFocus
+                      ? "bg-accent/35"
+                      : "bg-transparent",
                 )}
               >
                 <ContextCategoryIcon
                   category={bucket.id}
-                  className="size-3.25 shrink-0"
-                  color={isFocus ? palette.textStrongHex : tone.iconHex}
+                  className="size-3.5 shrink-0"
+                  color={isFocus ? palette.textStrong : tone.iconColor}
                   opacity={dimAlpha}
                 />
                 <span
                   className={cn(
-                    "min-w-0 flex-1 truncate text-xs leading-4 tracking-tight text-foreground",
+                    "min-w-0 flex-1 truncate text-xs leading-4 text-foreground",
                     (isSel || isSelGroup) && "font-medium",
                   )}
                   style={{ opacity: dimAlpha }}
@@ -143,7 +146,7 @@ export function ContextLedgerSection({
                 </span>
                 {hint ? (
                   <span
-                    className="shrink-0 text-2xs tabular-nums text-muted-foreground/70"
+                    className="shrink-0 text-2xs tabular-nums text-muted-foreground/75"
                     style={{ opacity: dimAlpha }}
                   >
                     {hint}
@@ -151,7 +154,7 @@ export function ContextLedgerSection({
                 ) : null}
                 {!suppressed ? (
                   <span
-                    className="relative h-0.75 shrink-0 overflow-hidden rounded-full bg-muted-foreground/20"
+                    className="relative h-1 shrink-0 overflow-hidden rounded-full bg-muted-foreground/20"
                     style={{ width: barW }}
                     aria-hidden
                   >
@@ -160,7 +163,7 @@ export function ContextLedgerSection({
                         className="absolute inset-y-0 left-0 rounded-full"
                         style={{
                           width: Math.min(barW, Math.max(2, fw)),
-                          backgroundColor: isFocus ? palette.textStrongHex : tone.dotHex,
+                          backgroundColor: isFocus ? palette.textStrong : tone.dotColor,
                           opacity: dimAlpha,
                         }}
                       />
@@ -176,7 +179,7 @@ export function ContextLedgerSection({
                   )}
                 </span>
                 <span
-                  className="w-9.5 shrink-0 text-right text-2xs leading-4 tabular-nums text-muted-foreground/75"
+                  className="w-9.5 shrink-0 text-right text-2xs leading-4 tabular-nums text-muted-foreground/80"
                   style={{ opacity: dimAlpha }}
                 >
                   {suppressed ? "-" : formatContextPercent(bucket.shareUsed)}
@@ -184,13 +187,13 @@ export function ContextLedgerSection({
               </button>
 
               {isSel && canOpen ? (
-                <div className="bg-muted/35 py-1">
+                <div className="border-t border-border/40 bg-muted/25 py-1">
                   {visibleItems.map((item) => (
                     <button
                       key={item.id}
                       type="button"
                       onClick={() => onInspectItem(item)}
-                      className="group flex h-6.25 w-full cursor-pointer items-center gap-2 pr-3 pl-8.25 text-left transition-colors hover:bg-accent/50 focus-visible:bg-accent/60 focus-visible:outline-none"
+                      className="group flex h-6.5 w-full cursor-pointer items-center gap-2 pr-3 pl-8.5 text-left transition-colors hover:bg-accent/55 focus-visible:bg-accent/60 focus-visible:outline-none"
                     >
                       <span className="min-w-0 flex-1 truncate text-xs text-foreground/90">
                         {item.label}
@@ -208,7 +211,7 @@ export function ContextLedgerSection({
                     <button
                       type="button"
                       onClick={() => onShowMore(bucket.id)}
-                      className="flex h-6 w-full cursor-pointer items-center pr-3 pl-8.25 text-2xs tabular-nums text-muted-foreground/80 hover:bg-accent/40 hover:text-foreground"
+                      className="flex h-6 w-full cursor-pointer items-center pr-3 pl-8.5 text-2xs tabular-nums text-muted-foreground/80 hover:bg-accent/45 hover:text-foreground"
                     >
                       {gt`Show ${extraCount} more`}
                     </button>
@@ -220,7 +223,7 @@ export function ContextLedgerSection({
         })}
 
         {hasOtherRow ? (
-          <div className={cn(buckets.length > 0 && "border-t border-border/70")}>
+          <div className={cn(buckets.length > 0 && "border-t border-border/60")}>
             <button
               type="button"
               aria-expanded={selectedCat === "unattributed"}
@@ -228,30 +231,28 @@ export function ContextLedgerSection({
               onMouseLeave={() => onHover("unattributed", false)}
               onClick={() => onToggleSelect("unattributed")}
               className={cn(
-                "flex h-7.5 w-full cursor-pointer items-center gap-2 px-3 text-left transition-colors outline-none hover:bg-accent/50 focus-visible:bg-accent/60",
+                "flex h-8 w-full cursor-pointer items-center gap-2 px-3 text-left transition-colors outline-none hover:bg-accent/55 focus-visible:bg-accent/60",
                 selectedCat === "unattributed"
-                  ? "bg-muted/50"
+                  ? "bg-accent/45"
                   : hoveredCat === "unattributed"
-                    ? "bg-accent/40"
+                    ? "bg-accent/35"
                     : "bg-transparent",
               )}
             >
               <ContextCategoryIcon
                 category="unattributed"
-                className="size-3.25 shrink-0"
-                color={
-                  selectedCat === "unattributed" ? palette.textStrongHex : palette.textMutedHex
-                }
-                opacity={focus !== null && focus !== "unattributed" ? 0.52 : 1}
+                className="size-3.5 shrink-0"
+                color={selectedCat === "unattributed" ? palette.textStrong : palette.textMuted}
+                opacity={focus !== null && focus !== "unattributed" ? 0.5 : 1}
               />
               <span
-                className="min-w-0 flex-1 truncate text-xs leading-4 tracking-tight text-muted-foreground"
-                style={{ opacity: focus !== null && focus !== "unattributed" ? 0.52 : 1 }}
+                className="min-w-0 flex-1 truncate text-xs leading-4 text-muted-foreground"
+                style={{ opacity: focus !== null && focus !== "unattributed" ? 0.5 : 1 }}
               >
-                {gt`System, tools & unattributed`}
+                {gt`System, tool schemas & unattributed`}
               </span>
               <span
-                className="relative h-0.75 shrink-0 overflow-hidden rounded-full bg-muted-foreground/20"
+                className="relative h-1 shrink-0 overflow-hidden rounded-full bg-muted-foreground/20"
                 style={{ width: barW }}
                 aria-hidden
               >
@@ -262,38 +263,46 @@ export function ContextLedgerSection({
                       barW,
                       Math.max(2, Math.round((snapshot.unattributedTok / denom) * barW)),
                     ),
-                    backgroundImage: hatchBg,
-                    backgroundColor: palette.layer3Hex,
-                    opacity: focus !== null && focus !== "unattributed" ? 0.52 : 1,
+                    backgroundImage: CONTEXT_HATCH_BG,
+                    backgroundColor:
+                      "color-mix(in oklab, var(--muted-foreground) 32%, var(--card))",
+                    opacity: focus !== null && focus !== "unattributed" ? 0.5 : 1,
                   }}
                 />
               </span>
               <span
                 className="w-10.5 shrink-0 text-right text-xs leading-4 tabular-nums text-muted-foreground"
-                style={{ opacity: focus !== null && focus !== "unattributed" ? 0.52 : 1 }}
+                style={{ opacity: focus !== null && focus !== "unattributed" ? 0.5 : 1 }}
               >
                 {formatContextTokens(snapshot.unattributedTok)}
               </span>
               <span
-                className="w-9.5 shrink-0 text-right text-2xs leading-4 tabular-nums text-muted-foreground/75"
-                style={{ opacity: focus !== null && focus !== "unattributed" ? 0.52 : 1 }}
+                className="flex w-9.5 shrink-0 items-center justify-end gap-0.5 text-2xs leading-4 tabular-nums text-muted-foreground/80"
+                style={{ opacity: focus !== null && focus !== "unattributed" ? 0.5 : 1 }}
               >
                 {formatContextPercent(snapshot.unattributedTok / denom)}
+                <ChevronDownIcon
+                  aria-hidden
+                  className={cn(
+                    "size-3 shrink-0 transition-transform",
+                    selectedCat !== "unattributed" && "-rotate-90",
+                  )}
+                />
               </span>
             </button>
 
             {selectedCat === "unattributed" ? (
-              <div className="flex flex-col gap-1.5 bg-muted/35 py-2 pr-3 pl-8.25 text-2xs leading-relaxed text-muted-foreground">
+              <div className="flex flex-col gap-1.5 border-t border-border/40 bg-muted/25 py-2.5 pr-3 pl-8.5 text-2xs leading-relaxed text-muted-foreground">
                 <p>
-                  {gt`Tokens billed in the provider prompt that are not exposed verbatim to the web client: system prompt, AGENTS.md rules, tool catalogs, MCP schemas, and clipped tool outputs.`}
+                  {gt`Tokens counted by the provider that external harnesses (Claude Code, Codex, Antigravity) do not send verbatim to T3 Code: system prompt, built-in tool definitions, MCP schemas, AGENTS.md, and truncated tool outputs.`}
                 </p>
                 {snapshot.setupSummary.mcpServerNames.length > 0 ? (
-                  <p className="text-foreground/80">
+                  <p className="text-foreground/85">
                     {gt`Enabled MCP servers (${snapshot.setupSummary.mcpServerNames.length}): ${snapshot.setupSummary.mcpServerNames.join(", ")}`}
                   </p>
                 ) : null}
                 {snapshot.setupSummary.skillNames.length > 0 ? (
-                  <p className="text-foreground/80">
+                  <p className="text-foreground/85">
                     {gt`Loaded skills (${snapshot.setupSummary.skillNames.length}): ${snapshot.setupSummary.skillNames.slice(0, 8).join(", ")}${snapshot.setupSummary.skillNames.length > 8 ? ` +${snapshot.setupSummary.skillNames.length - 8}` : ""}`}
                   </p>
                 ) : null}
