@@ -243,6 +243,7 @@ import {
   usePreviewMiniPlayerStore,
 } from "../previewMiniPlayerStore";
 import { threadPullRequestPanelTarget } from "./pullRequest/pullRequestDetail.logic";
+import { registerNvimChatActions } from "./nvim/nvimActionBus";
 import { LinkPullRequestDialogHost } from "./pullRequest/LinkPullRequestDialog";
 import { GuestPendingMessages } from "./chat/GuestShareControls";
 import {
@@ -2944,6 +2945,7 @@ export default function ChatView(props: ChatViewProps) {
     keepFileSurfaceStable,
     moveRightPanelSurfacesStable,
     onOpenToolDiffStable,
+    onToggleDiffStable,
     openChangesFromThreadPanelStable,
     openFileSurfaceStable,
     toggleRightPanelMaximizedStable,
@@ -3442,6 +3444,100 @@ export default function ChatView(props: ChatViewProps) {
       return script ? () => void runProjectScriptStable(script) : undefined;
     },
   });
+
+  // Register Neovim modal navigation actions for the active main chat view.
+  const cycleRightPanelTabStable = useStableCallback((direction: "previous" | "next") => {
+    if (!activeThreadRef) return;
+    const panelState = selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      activeThreadRef,
+    );
+    const surfaces = panelState.surfaces;
+    if (surfaces.length === 0) return;
+    const currentIdx = surfaces.findIndex((s) => s.id === panelState.activeSurfaceId);
+    const baseIdx = currentIdx < 0 ? 0 : currentIdx;
+    const nextIdx =
+      direction === "next"
+        ? (baseIdx + 1) % surfaces.length
+        : (baseIdx - 1 + surfaces.length) % surfaces.length;
+    const nextSurface = surfaces[nextIdx];
+    if (nextSurface) activateRightPanelSurfaceStable(nextSurface);
+  });
+
+  const openNvimThreadFindStable = useStableCallback(() => {
+    if (!isServerThread || serverConfig?.threadFind !== true || activeThreadKey === null) return;
+    openThreadFind(activeThreadKey);
+  });
+
+  const stopThreadForNvimStable = useStableCallback(() => {
+    if (!canInterruptRunningThread) return;
+    if (composerRef.current?.requestStop() !== true) void onInterruptStable();
+  });
+
+  const stepFindForNvimStable = useStableCallback((direction: "previous" | "next") => {
+    const fn = findStepRef.current;
+    if (!fn) return false;
+    fn(direction === "next" ? 1 : -1);
+    return true;
+  });
+
+  const stepTurnForNvimStable = useStableCallback(
+    (direction: "previous" | "next") => turnNavigationRef.current?.step(direction) === true,
+  );
+
+  const toggleModelPickerForNvimStable = useStableCallback(() => {
+    composerRef.current?.toggleModelPicker();
+  });
+
+  const isRightPanelOpenStable = useStableCallback(() => rightPanelOpen);
+  const isTerminalOpenStable = useStableCallback(() => terminalUiState.terminalOpen);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers active main ChatView handlers with the global Neovim navigation host
+  useEffect(() => {
+    if (embedded || backgroundThread || poppedOut || activeThreadId === null) return;
+    return registerNvimChatActions({
+      focusComposer: () => focusComposerStable(),
+      openContext: () => {
+        if (isServerThread) addContextSurfaceStable();
+      },
+      openFiles: () => addFilesSurfaceStable(),
+      toggleDiff: () => onToggleDiffStable(),
+      toggleRightPanel: () => toggleRightPanelStable(),
+      closeRightPanel: () => closeActiveRightPanelSurfaceStable(),
+      toggleRightPanelMaximized: () => toggleRightPanelMaximizedStable(),
+      cycleRightPanelTab: cycleRightPanelTabStable,
+      toggleTerminal: () => toggleTerminalVisibilityStable(),
+      openThreadFind: openNvimThreadFindStable,
+      stepFind: stepFindForNvimStable,
+      stepTurn: stepTurnForNvimStable,
+      toggleModelPicker: toggleModelPickerForNvimStable,
+      stopThread: stopThreadForNvimStable,
+      isRightPanelOpen: isRightPanelOpenStable,
+      isTerminalOpen: isTerminalOpenStable,
+    });
+  }, [
+    embedded,
+    backgroundThread,
+    poppedOut,
+    activeThreadId,
+    isServerThread,
+    focusComposerStable,
+    addContextSurfaceStable,
+    addFilesSurfaceStable,
+    onToggleDiffStable,
+    toggleRightPanelStable,
+    closeActiveRightPanelSurfaceStable,
+    toggleRightPanelMaximizedStable,
+    cycleRightPanelTabStable,
+    toggleTerminalVisibilityStable,
+    openNvimThreadFindStable,
+    stepFindForNvimStable,
+    stepTurnForNvimStable,
+    toggleModelPickerForNvimStable,
+    stopThreadForNvimStable,
+    isRightPanelOpenStable,
+    isTerminalOpenStable,
+  ]);
 
   // A focused desktop browser page forwards these chords as menu actions. The page is in the
   // main window, so they are the main chat's.
