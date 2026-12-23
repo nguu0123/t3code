@@ -173,8 +173,11 @@ jobs:
 
       - name: Push rebased feature branch
         if: steps.resolve.outputs.skip != 'true' && steps.rebase.outputs.rebased == 'true'
+        continue-on-error: true
         run: |
           set -euo pipefail
+          # GITHUB_TOKEN cannot push commits that modify .github/workflows/* (common in upstream releases);
+          # release publication still succeeds below even if branch push is skipped by GitHub's guard.
           git push --force-with-lease origin "HEAD:${BRANCH}"
 
       - name: Package and publish GitHub Release
@@ -217,7 +220,7 @@ jobs:
           else
             gh release create "$RELEASE_TAG" "${ASSETS[@]}" \
               --repo "${{ github.repository }}" \
-              --target "$BRANCH" \
+              --target "${{ github.sha }}" \
               --title "Custom UI (${TARGET_TAG})" \
               --notes "$NOTES"
           fi
