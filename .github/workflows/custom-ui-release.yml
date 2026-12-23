@@ -163,7 +163,8 @@ jobs:
           vp test run \
             apps/web/src/components/context/treemapLayout.test.ts \
             apps/web/src/components/context/contextAnalyzer.test.ts \
-            apps/web/src/components/context/contextPricing.test.ts
+            apps/web/src/components/context/contextPricing.test.ts \
+            apps/web/src/components/nvim/nvimConfig.test.ts
 
       - name: Build custom web frontend
         if: steps.resolve.outputs.skip != 'true'
