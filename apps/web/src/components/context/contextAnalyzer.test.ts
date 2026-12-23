@@ -483,7 +483,102 @@ describe("contextAnalyzer", () => {
     expect(snap.sessionBuckets.some((b) => b.id === "agents")).toBe(true);
     expect(snap.setupSummary.skillNames).toEqual(["be-ambitious"]);
     const skillsBucket = snap.setupBuckets.find((b) => b.id === "skills");
-    expect(skillsBucket?.items.some((i) => i.id === "setup:skills-catalog")).toBe(true);
+    expect(skillsBucket?.items.some((i) => i.id === "setup:skill:be-ambitious")).toBe(true);
+  });
+
+  it("attributes workspace ruleFiles, separates Read vs Files, and computes Codex/Claude/Antigravity usage & cost", () => {
+    const projection = makeProjection({
+      providerThreads: [
+        {
+          id: "pt-1",
+          driver: "codex",
+          providerInstanceId: "codex",
+          contextUsage: { usedTokens: 247_561, maxTokens: 258_400 },
+          updatedAt: dt("2026-12-22T20:05:00.000Z"),
+        },
+      ] as unknown as OrchestrationV2ThreadProjection["providerThreads"],
+      providerTurns: [
+        {
+          id: "turn-codex",
+          providerThreadId: "pt-1",
+          runAttemptId: "att-1",
+          ordinal: 1,
+          status: "completed",
+          model: "gpt-6.3-astra",
+          startedAt: dt("2026-12-22T20:00:00.000Z"),
+          completedAt: dt("2026-12-22T20:05:00.000Z"),
+          tokenUsage: {
+            usedTokens: 247_561,
+            maxTokens: 258_400,
+            inputTokens: 243_731,
+            cachedInputTokens: 242_375,
+            outputTokens: 3_830,
+            reasoningOutputTokens: 100,
+            updatedAt: "2026-12-22T20:05:00.000Z",
+          },
+          turnTokenUsage: {
+            usageScope: "main_agent",
+            inputTokens: 7_782_415,
+            cachedInputTokens: 7_710_942,
+            cacheCreationTokens: 0,
+            outputTokens: 14_899,
+            reasoningTokens: 1_321,
+            models: ["gpt-6.3-astra"],
+            usageStatus: "complete",
+          },
+        },
+      ] as unknown as OrchestrationV2ThreadProjection["providerTurns"],
+      turnItems: [
+        {
+          id: "read-1",
+          type: "dynamic_tool",
+          ordinal: 1,
+          runId: "run-1",
+          providerThreadId: "pt-1",
+          providerTurnId: "turn-codex",
+          toolName: "read_file",
+          input: { Path: "src/app.ts" },
+          output: "const x = 1;\n".repeat(400),
+          updatedAt: dt("2026-12-22T20:01:00.000Z"),
+        },
+        {
+          id: "edit-1",
+          type: "file_change",
+          ordinal: 2,
+          runId: "run-1",
+          providerThreadId: "pt-1",
+          providerTurnId: "turn-codex",
+          fileName: "src/app.ts",
+          diffStr: "+const y = 2;\n".repeat(120),
+          updatedAt: dt("2026-12-22T20:02:00.000Z"),
+        },
+      ] as unknown as OrchestrationV2ThreadProjection["turnItems"],
+    });
+
+    const snap = analyzeThreadContext({
+      projection,
+      contextWindow: makeContextWindow({ usedTokens: 247_561, maxTokens: 258_400 }),
+      provider: null,
+      serverSettings: null,
+      modelLabel: "gpt-6.3-astra",
+      ruleFiles: [
+        {
+          path: "AGENTS.md",
+          contents: "# Repo instructions\n".repeat(150),
+          byteLength: 3_000,
+          truncated: false,
+        },
+      ],
+    });
+
+    expect(snap.sessionBuckets.some((b) => b.id === "read")).toBe(true);
+    expect(snap.sessionBuckets.some((b) => b.id === "files")).toBe(true);
+    expect(snap.setupBuckets.some((b) => b.id === "rules")).toBe(true);
+    expect(snap.sessionUsage.outputTokens).toBe(14_899);
+    expect(snap.sessionUsage.durationMs).toBe(300_000);
+    expect(snap.sessionUsage.outputTokPerSec).toBeCloseTo(14_899 / 300, 2);
+    expect(snap.sessionUsage.costUsd).toBeGreaterThan(2);
+    expect(snap.sessionUsage.cacheSavingsUsd).toBeGreaterThan(15);
   });
 
   it("infers compaction checkpoint size from prior compaction when latest omits afterTokenCount", () => {

@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { ReadAloudButton, toastReadAloudError } from "./ReadAloudButton";
 import {
   clearReadAloudHover,
@@ -6,7 +7,9 @@ import {
   readAloudHighlightRoot,
 } from "../../speech/readAloudHighlight";
 import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/assistantInsights";
-import { MessageId, type TurnItemId } from "@t3tools/contracts";
+import { formatModelSlugName } from "@t3tools/shared/model";
+import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
+import { MessageId, type ScopedThreadRef, type TurnItemId } from "@t3tools/contracts";
 import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
 import {
   agentDelegateWorktrees,
@@ -29,7 +32,14 @@ import { AssistantCitationSource } from "./AssistantCitationSource";
 import { resolveAssistantMessageCopyState } from "./MessagesTimeline.logic";
 import { cn } from "~/lib/utils";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
-import { readEnvironmentThreadsWithFamily, readThreadTurnItems } from "../../state/entities";
+import {
+  readEnvironmentThreadsWithFamily,
+  readThreadTurnItems,
+  useThreadProjection,
+} from "../../state/entities";
+import { serverEnvironment } from "../../state/server";
+import { formatContextTokens } from "../context/contextAnalyzer";
+import { computeTurnMetrics, formatTokPerSec, formatTurnCost } from "../context/contextPricing";
 import { useV2ItemSupport } from "../../state/v2ItemSupport";
 import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
 import { MESSAGE_HEADING_LEVEL, MessageAuthorHeading } from "./TimelineRowParts";
@@ -309,7 +319,123 @@ function AssistantMessageMeta({
           {formatDayAwareTimestamp(message.updatedAt, ctx.timestampFormat, undefined, undefined, m)}
         </SharedTooltipTrigger>
       )}
+      {!message.streaming && ctx.threadRef ? (
+        <AssistantTurnMetrics
+          threadRef={ctx.threadRef}
+          providerTurnId={projectedItem?.item.providerTurnId ?? null}
+          runId={projectedItem?.item.runId ?? message.runId ?? null}
+        />
+      ) : null}
     </div>
+  );
+}
+
+function AssistantTurnMetrics({
+  threadRef,
+  providerTurnId,
+  runId,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly providerTurnId: string | null;
+  readonly runId: string | null;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const projection = useThreadProjection(threadRef)?.projection ?? null;
+  const serverConfig = useAtomValue(serverEnvironment.configValueAtom(threadRef.environmentId));
+
+  if (projection === null) return null;
+
+  let turn =
+    providerTurnId !== null
+      ? projection.providerTurns.find((entry) => entry.id === providerTurnId)
+      : undefined;
+
+  if (turn === undefined && runId !== null) {
+    const attemptIds = new Set(
+      projection.attempts.filter((attempt) => attempt.runId === runId).map((attempt) => attempt.id),
+    );
+    for (let i = projection.providerTurns.length - 1; i >= 0; i -= 1) {
+      const candidate = projection.providerTurns[i]!;
+      if (candidate.runAttemptId !== null && attemptIds.has(candidate.runAttemptId)) {
+        turn = candidate;
+        break;
+      }
+    }
+  }
+
+  if (turn === undefined) return null;
+
+  const metrics = computeTurnMetrics(
+    turn,
+    projection.thread.modelSelection.model,
+    serverConfig?.settings ?? null,
+  );
+  if (!metrics.hasBilledUsage && metrics.durationMs === null) return null;
+
+  const modelName = metrics.model ? formatModelSlugName(metrics.model) : null;
+  const parts: string[] = [];
+  if (modelName) parts.push(modelName);
+  if (metrics.durationMs !== null && metrics.durationMs > 0) {
+    parts.push(formatDuration(metrics.durationMs, m));
+  }
+  if (metrics.outputTokPerSec !== null) {
+    parts.push(formatTokPerSec(metrics.outputTokPerSec));
+  }
+  if (metrics.outputTokens > 0) {
+    parts.push(`${formatContextTokens(metrics.outputTokens)} out`);
+  } else if (metrics.totalTokens > 0) {
+    parts.push(`${formatContextTokens(metrics.totalTokens)} tok`);
+  }
+  if (metrics.costUsd !== null && metrics.costUsd > 0) {
+    parts.push(formatTurnCost(metrics.costUsd));
+  }
+  if (parts.length === 0) return null;
+
+  const tooltipLines: string[] = [];
+  if (modelName) tooltipLines.push(modelName);
+  if (metrics.totalTokens > 0) {
+    const inPart = `${gt`In`} ${formatContextTokens(metrics.inputTokens)}`;
+    const cachedPart =
+      metrics.cachedInputTokens > 0
+        ? ` · ${gt`Cached`} ${formatContextTokens(metrics.cachedInputTokens)}`
+        : "";
+    const writePart =
+      metrics.cacheCreationTokens > 0
+        ? ` · ${gt`Write`} ${formatContextTokens(metrics.cacheCreationTokens)}`
+        : "";
+    const outPart = ` · ${gt`Out`} ${formatContextTokens(metrics.outputTokens)}`;
+    const reasonPart =
+      metrics.reasoningTokens > 0
+        ? ` (${formatContextTokens(metrics.reasoningTokens)} ${gt`reasoning`})`
+        : "";
+    tooltipLines.push(`${inPart}${cachedPart}${writePart}${outPart}${reasonPart}`);
+  }
+  if (metrics.costUsd !== null && metrics.costUsd > 0) {
+    const costLabel =
+      metrics.costSource === "override"
+        ? gt`Cost ${formatTurnCost(metrics.costUsd)}`
+        : gt`Est. cost ${formatTurnCost(metrics.costUsd)}`;
+    const saved =
+      metrics.cacheSavingsUsd >= 0.005
+        ? ` · ${gt`Saved ${formatTurnCost(metrics.cacheSavingsUsd)} via cache`}`
+        : "";
+    tooltipLines.push(`${costLabel}${saved}`);
+  }
+
+  return (
+    <SharedTooltipTrigger
+      render={<p className="truncate text-xs tabular-nums text-muted-foreground/85" />}
+      label={
+        <span className="flex flex-col gap-0.5 text-xs tabular-nums">
+          {tooltipLines.map((line) => (
+            <span key={line}>{line}</span>
+          ))}
+        </span>
+      }
+    >
+      {parts.join(" · ")}
+    </SharedTooltipTrigger>
   );
 }
 

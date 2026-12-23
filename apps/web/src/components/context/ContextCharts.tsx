@@ -1,3 +1,4 @@
+import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { useGT, useMessages } from "gt-react";
 
 import { cn } from "~/lib/utils";
@@ -16,6 +17,7 @@ import {
   type ContextCategoryId,
   type ContextPalette,
 } from "./contextPalette";
+import { formatTokPerSec, formatTurnCost } from "./contextPricing";
 import {
   layoutTreemapWithTrailing,
   type TreemapInputItem,
@@ -463,6 +465,7 @@ export function ContextTemporalChart({
   readonly onModeChange: (mode: ContextTimeMode) => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const steps = snapshot.steps;
   const n = steps.length;
   const chartH = 48;
@@ -526,10 +529,21 @@ export function ContextTemporalChart({
           bestCat = k;
         }
       }
-      const label =
+      const baseLabel =
         s1 - s0 === 1
           ? `#${steps[s0]!.index} (+${formatContextTokens(sumPos)})`
           : `#${steps[s0]!.index}–#${steps[s1 - 1]!.index} (+${formatContextTokens(sumPos)})`;
+      const extraParts: string[] = [];
+      if (s1 - s0 === 1) {
+        const st = steps[s0]!;
+        if (st.outputTokens > 0) extraParts.push(`${formatContextTokens(st.outputTokens)} out`);
+        if (st.durationMs !== null && st.durationMs > 0) {
+          extraParts.push(formatDuration(st.durationMs, m));
+        }
+        if (st.outputTokPerSec !== null) extraParts.push(formatTokPerSec(st.outputTokPerSec));
+        if (st.costUsd !== null && st.costUsd > 0) extraParts.push(formatTurnCost(st.costUsd));
+      }
+      const label = extraParts.length > 0 ? `${baseLabel} · ${extraParts.join(" · ")}` : baseLabel;
       rawBins.push({
         key: `add-${steps[s0]!.index}-${steps[s1 - 1]!.index}`,
         tot: sumPos,

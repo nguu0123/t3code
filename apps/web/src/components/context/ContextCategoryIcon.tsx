@@ -5,6 +5,7 @@ import {
   BotIcon,
   BrainIcon,
   FileCode2Icon,
+  FileSearch2Icon,
   GraduationCapIcon,
   ImageIcon,
   MessageSquareIcon,
@@ -42,6 +43,8 @@ export function ContextCategoryIcon({
       return <BrainIcon {...props} />;
     case "shell":
       return <TerminalSquareIcon {...props} />;
+    case "read":
+      return <FileSearch2Icon {...props} />;
     case "files":
       return <FileCode2Icon {...props} />;
     case "agents":

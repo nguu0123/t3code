@@ -2,11 +2,13 @@ import { msg } from "gt-i18n";
 import { translatableMessage } from "../errors/translatable.ts";
 import {
   ORCHESTRATION_V2_WS_METHODS,
+  WS_METHODS,
   type EnvironmentId,
   type ThreadId,
   type OrchestrationV2ThreadLinkMetadata,
   type OrchestrationGetTurnDiffResult,
   type OrchestrationV2GetTurnItemInput,
+  type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -39,6 +41,35 @@ import {
   fetchEnvironmentFullThreadSnapshot,
   fetchEnvironmentThreadTranscript,
 } from "./threadTranscriptHttp.ts";
+
+export interface ContextHydratedRuleFile {
+  readonly path: string;
+  readonly contents: string;
+  readonly byteLength: number;
+  readonly truncated: boolean;
+}
+
+const CONTEXT_HYDRATE_MAX_ITEMS = 64;
+const CONTEXT_HYDRATE_CONCURRENCY = 6;
+const CONTEXT_RULE_FILES = [
+  "AGENTS.md",
+  "CLAUDE.md",
+  "GEMINI.md",
+  "CODING_STANDARDS.md",
+  ".cursorrules",
+  ".github/copilot-instructions.md",
+] as const;
+
+function shouldHydrateContextItem(item: OrchestrationV2TurnItem): boolean {
+  if ("outputOmitted" in item && item.outputOmitted === true) return true;
+  if ("textOmitted" in item && item.textOmitted === true) return true;
+  if ("promptOmitted" in item && item.promptOmitted === true) return true;
+  if ("resultOmitted" in item && item.resultOmitted === true) return true;
+  if ("detailTruncated" in item && item.detailTruncated === true) return true;
+  if (item.type === "file_change") return item.diffStr === undefined;
+  if (item.type === "subagent") return true;
+  return false;
+}
 
 export function createOrchestrationEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | HttpClient.HttpClient | R, E>,
@@ -131,6 +162,7 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       idleTtlMs: 30_000,
       execute: Effect.fn("orchestration.fullThreadSnapshot")(function* (input: {
         readonly threadId: ThreadId;
+        readonly cwd?: string | null;
       }) {
         const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
         const prepared = yield* SubscriptionRef.get(supervisor.prepared);
@@ -140,7 +172,7 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
             ...translatableMessage(msg("The source environment is not connected.")),
           });
         }
-        return yield* fetchEnvironmentFullThreadSnapshot({
+        const rawSnapshot = yield* fetchEnvironmentFullThreadSnapshot({
           prepared: prepared.value,
           threadId: input.threadId,
           signer: yield* Effect.serviceOption(ManagedRelayDpopSigner.ManagedRelayDpopSigner),
@@ -148,6 +180,95 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
             RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization,
           ),
         });
+
+        const projection = rawSnapshot.projection;
+        const activeProviderThreadId =
+          projection.thread.activeProviderThreadId ?? projection.providerThreads.at(-1)?.id ?? null;
+        const rolledBackRunIds = new Set(
+          projection.runs.filter((run) => run.status === "rolled_back").map((run) => run.id),
+        );
+
+        const activeItems = projection.turnItems
+          .filter(
+            (item) =>
+              (item.runId === null || !rolledBackRunIds.has(item.runId)) &&
+              (activeProviderThreadId === null ||
+                item.providerThreadId === null ||
+                item.providerThreadId === activeProviderThreadId),
+          )
+          .sort((a, b) => a.ordinal - b.ordinal);
+
+        let epochStart = 0;
+        for (let i = activeItems.length - 1; i >= 0; i -= 1) {
+          const item = activeItems[i]!;
+          if (item.type === "compaction" && item.status === "completed") {
+            epochStart = i + 1;
+            break;
+          }
+        }
+
+        const hydrateTargets = activeItems
+          .slice(epochStart)
+          .filter(shouldHydrateContextItem)
+          .slice(-CONTEXT_HYDRATE_MAX_ITEMS);
+
+        const hydratedDetails = yield* Effect.forEach(
+          hydrateTargets,
+          (item) =>
+            request(ORCHESTRATION_V2_WS_METHODS.getTurnItem, {
+              threadId: input.threadId,
+              itemId: item.id,
+            }).pipe(
+              Effect.map((res) => res.item),
+              Effect.orElseSucceed(() => null),
+            ),
+          { concurrency: CONTEXT_HYDRATE_CONCURRENCY },
+        );
+
+        const hydratedById = new Map<string, OrchestrationV2TurnItem>();
+        for (const detail of hydratedDetails) {
+          if (detail !== null) hydratedById.set(detail.id, detail);
+        }
+
+        const trimmedCwd = input.cwd?.trim() ?? "";
+        const ruleFiles: ContextHydratedRuleFile[] = [];
+        if (trimmedCwd.length > 0) {
+          const readResults = yield* Effect.forEach(
+            CONTEXT_RULE_FILES,
+            (relativePath) =>
+              request(WS_METHODS.projectsReadFile, {
+                cwd: trimmedCwd,
+                relativePath,
+                allowMissing: true,
+              }).pipe(Effect.orElseSucceed(() => null)),
+            { concurrency: 4 },
+          );
+          for (const file of readResults) {
+            if (file && file.exists !== false && file.contents.trim().length > 0) {
+              ruleFiles.push({
+                path: file.relativePath,
+                contents: file.contents,
+                byteLength: file.byteLength,
+                truncated: file.truncated,
+              });
+            }
+          }
+        }
+
+        const hydratedTurnItems =
+          hydratedById.size === 0
+            ? projection.turnItems
+            : projection.turnItems.map((item) => hydratedById.get(item.id) ?? item);
+
+        return {
+          snapshotSequence: rawSnapshot.snapshotSequence,
+          projection: {
+            ...projection,
+            turnItems: hydratedTurnItems,
+          },
+          hydratedItemCount: hydratedById.size,
+          ruleFiles,
+        };
       }),
     }),
     threadTranscript: createEnvironmentCommand(runtime, {

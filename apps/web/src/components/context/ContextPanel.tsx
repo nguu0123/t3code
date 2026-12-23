@@ -7,7 +7,8 @@ import {
   latestProviderTurnTokenUsage,
 } from "@t3tools/client-runtime/state/context-window";
 import type { ScopedThreadRef } from "@t3tools/contracts";
-import { useGT } from "gt-react";
+import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
+import { useGT, useMessages } from "gt-react";
 import { DownloadIcon, RefreshCwIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
@@ -41,6 +42,7 @@ import {
 } from "./ContextCharts";
 import { ContextLedgerSection } from "./ContextLedger";
 import { resolveContextPalette } from "./contextPalette";
+import { formatTokPerSec, formatTurnCost } from "./contextPricing";
 import { ContextRawDialog } from "./ContextRawDialog";
 
 const HOVER_LEAVE_MS = 115;
@@ -69,6 +71,7 @@ function downloadContextSnapshotJson(snapshot: ContextSnapshot, ownerWindow: Win
       expiresAt: snapshot.promptCacheExpiresAt,
     },
     setup: snapshot.setupSummary,
+    sessionUsage: snapshot.sessionUsage,
     buckets: snapshot.buckets.map((bucket) => ({
       id: bucket.id,
       estimatedTokens: bucket.estTok,
@@ -121,6 +124,7 @@ export function ContextPanelView({
   readonly onRefreshFullHistory?: (() => void) | undefined;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const ownerWindow = useOwnerWindow();
   const containerRef = useRef<HTMLDivElement>(null);
   const hoverTimerRef = useRef<number | null>(null);
@@ -345,16 +349,76 @@ export function ContextPanelView({
               isHovering={hoveredCat !== null}
             />
 
-            {stackCache || snapshot.setupSummary.modelLabel ? (
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                {stackCache ? cacheButton : <span />}
-                {snapshot.setupSummary.modelLabel ? (
-                  <span className="truncate text-2xs text-muted-foreground/80">
-                    {snapshot.setupSummary.modelLabel}
-                  </span>
-                ) : null}
-              </div>
-            ) : null}
+            {(() => {
+              const u = snapshot.sessionUsage;
+              const stats: string[] = [];
+              if (u.totalTokens > 0) {
+                stats.push(`${formatContextTokens(u.totalTokens)} tok`);
+              }
+              if (u.outputTokPerSec !== null) {
+                stats.push(formatTokPerSec(u.outputTokPerSec));
+              }
+              if (u.costUsd !== null && u.costUsd > 0) {
+                stats.push(formatTurnCost(u.costUsd));
+              }
+              if (!stackCache && stats.length === 0) return null;
+              return (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {stackCache ? cacheButton : <span />}
+                  {stats.length > 0 ? (
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <span className="truncate text-2xs tabular-nums text-muted-foreground" />
+                        }
+                      >
+                        {stats.join(" · ")}
+                      </TooltipTrigger>
+                      <TooltipPopup side="bottom">
+                        <div className="flex flex-col gap-0.5 text-xs tabular-nums">
+                          <span className="font-medium text-foreground">
+                            {gt`Session usage (${formatContextTokens(u.totalTokens)} total)`}
+                          </span>
+                          <span className="text-muted-foreground">
+                            {gt`In ${formatContextTokens(u.inputTokens)} · Cached ${formatContextTokens(u.cachedInputTokens)} · Out ${formatContextTokens(u.outputTokens)}`}
+                            {u.reasoningTokens > 0
+                              ? ` (${formatContextTokens(u.reasoningTokens)} ${gt`reasoning`})`
+                              : ""}
+                          </span>
+                          {u.cacheCreationTokens > 0 ? (
+                            <span className="text-muted-foreground">
+                              {gt`Cache write ${formatContextTokens(u.cacheCreationTokens)}`}
+                            </span>
+                          ) : null}
+                          {u.durationMs > 0 || u.outputTokPerSec !== null ? (
+                            <span className="text-muted-foreground">
+                              {[
+                                u.durationMs > 0 ? formatDuration(u.durationMs, m) : null,
+                                u.outputTokPerSec !== null
+                                  ? formatTokPerSec(u.outputTokPerSec)
+                                  : null,
+                              ]
+                                .filter((p): p is string => p !== null)
+                                .join(" · ")}
+                            </span>
+                          ) : null}
+                          {u.costUsd !== null ? (
+                            <span className="text-muted-foreground">
+                              {u.costSource === "override"
+                                ? gt`Cost ${formatTurnCost(u.costUsd)}`
+                                : gt`Est. cost ${formatTurnCost(u.costUsd)}`}
+                              {u.cacheSavingsUsd >= 0.005
+                                ? ` · ${gt`Saved ${formatTurnCost(u.cacheSavingsUsd)} via cache`}`
+                                : ""}
+                            </span>
+                          ) : null}
+                        </div>
+                      </TooltipPopup>
+                    </Tooltip>
+                  ) : null}
+                </div>
+              );
+            })()}
           </header>
 
           {/* 2. EMPTY / CONTENT */}
@@ -467,26 +531,29 @@ export function ThreadContextPanel({ threadRef }: { readonly threadRef: ScopedTh
   const envThread = useThreadProjection(threadRef);
   const liveProjection = envThread?.projection ?? null;
 
-  // Fetch the uncompacted full thread snapshot on demand while the Context tab is open so
-  // deferred work items, tool outputs, and older epoch turns are included in the breakdown.
-  const fullSnapshotQuery = useEnvironmentQuery(
-    orchestrationEnvironment.fullThreadSnapshot({
-      environmentId: threadRef.environmentId,
-      input: { threadId: threadRef.threadId },
-    }),
-  );
-
   const project = useProject(
     liveProjection
       ? scopeProjectRef(threadRef.environmentId, liveProjection.thread.projectId)
       : null,
   );
+  const liveCwd = liveProjection?.thread.worktreePath ?? project?.workspaceRoot ?? null;
+
+  // Fetch the uncompacted full thread snapshot on demand while the Context tab is open,
+  // hydrate stripped turn-item outputs via getTurnItem, and read workspace rule files.
+  const fullSnapshotQuery = useEnvironmentQuery(
+    orchestrationEnvironment.fullThreadSnapshot({
+      environmentId: threadRef.environmentId,
+      input: { threadId: threadRef.threadId, cwd: liveCwd },
+    }),
+  );
+
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(threadRef.environmentId));
   const rawProviders =
     useAtomValue(serverEnvironment.providersValueAtom(threadRef.environmentId)) ??
     EMPTY_SERVER_PROVIDERS;
 
   const fullProjection = fullSnapshotQuery.data?.projection ?? null;
+  const ruleFiles = fullSnapshotQuery.data?.ruleFiles;
   const projection = liveProjection
     ? mergeContextProjections(fullProjection, liveProjection)
     : fullProjection;
@@ -530,6 +597,7 @@ export function ThreadContextPanel({ threadRef }: { readonly threadRef: ScopedTh
     provider,
     serverSettings: serverConfig?.settings ?? null,
     modelLabel: projection.thread.modelSelection.model,
+    ...(ruleFiles ? { ruleFiles } : {}),
   });
 
   return (

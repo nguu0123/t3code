@@ -2,6 +2,7 @@ import {
   keptProviderTurns,
   type ContextWindowSnapshot,
 } from "@t3tools/client-runtime/state/context-window";
+import type { ContextHydratedRuleFile } from "@t3tools/client-runtime/state/orchestration";
 import type {
   OrchestrationV2ProviderThread,
   OrchestrationV2ThreadProjection,
@@ -13,6 +14,7 @@ import * as DateTime from "effect/DateTime";
 import { msg } from "gt-react";
 
 import { SESSION_CATEGORY_SET, SETUP_CATEGORY_SET, type ContextCategoryId } from "./contextPalette";
+import { computeTurnMetrics } from "./contextPricing";
 
 export type ReconcileState =
   | { readonly kind: "no_request" }
@@ -56,6 +58,11 @@ export interface ContextStep {
   readonly inputTokens: number;
   readonly cacheRead: number;
   readonly cacheWrite: number;
+  readonly outputTokens: number;
+  readonly reasoningTokens: number;
+  readonly durationMs: number | null;
+  readonly outputTokPerSec: number | null;
+  readonly costUsd: number | null;
   readonly cachePct: number | null;
   readonly primaryCat: ContextCategoryId;
   readonly categories: ReadonlySet<ContextCategoryId>;
@@ -63,6 +70,22 @@ export interface ContextStep {
   readonly afterCompaction: boolean;
   readonly modelSwitched: boolean;
   readonly model: string | null;
+}
+
+export interface ContextSessionUsageSummary {
+  readonly totalTokens: number;
+  readonly inputTokens: number;
+  readonly uncachedInputTokens: number;
+  readonly cachedInputTokens: number;
+  readonly cacheCreationTokens: number;
+  readonly outputTokens: number;
+  readonly reasoningTokens: number;
+  readonly durationMs: number;
+  readonly outputTokPerSec: number | null;
+  readonly costUsd: number | null;
+  readonly cacheSavingsUsd: number;
+  readonly costSource: "override" | "builtin" | "unpriced";
+  readonly cappedItemCount: number;
 }
 
 export interface ContextMediaSummary {
@@ -110,6 +133,7 @@ export interface ContextSnapshot {
   readonly cacheMissCount: number;
   readonly hasCacheData: boolean;
   readonly promptCacheExpiresAt: string | null;
+  readonly sessionUsage: ContextSessionUsageSummary;
   readonly updatedAt: string | null;
 }
 
@@ -119,19 +143,24 @@ export interface AnalyzeThreadContextInput {
   readonly provider: ServerProvider | null;
   readonly serverSettings: ServerSettings | null;
   readonly modelLabel: string | null;
+  readonly ruleFiles?: ReadonlyArray<ContextHydratedRuleFile>;
 }
 
-const FILE_TOOL_RE =
-  /(^|[._:-\s])(read|edit|write|patch|grep|glob|ls|list|find|search|file|dir|view|cat)(_|$)/i;
+const READ_TOOL_RE =
+  /(^|[._:-\s])(read|read_file|view|view_file|view_file_outline|view_code_item|grep|grep_search|glob|ls|list|list_dir|find|find_by_name|search|cat)(_|$)/i;
+const EDIT_TOOL_RE =
+  /(^|[._:-\s])(edit|edit_file|write|write_file|write_to_file|patch|apply_patch|replace|multi_replace|create_file|file)(_|$)/i;
 const SHELL_TOOL_RE = /(^|[._:-\s])(shell|bash|exec|command|terminal|run_command|sh)(_|$)/i;
 const SUBAGENT_TOOL_RE =
   /(^|[._:-\s])(subagent|agent|delegate|delegate_task|task_status|task|spawn)(_|$)/i;
 const SKILL_TOOL_RE = /(^|[._:-\s])(skill|skills|read_skill)(_|$)/i;
 const MCP_TOOL_RE = /(^mcp[_:-]|^t3[-_.]code\.|^t3[_-]|atlassian|grafana|buildbuddy)/i;
 const SKILL_PATH_RE = /(^|[/\\])skills?[/\\]|SKILL\.md$/i;
-const RULES_PATH_RE = /(^|[/\\])(AGENTS|CLAUDE|GEMINI|CURSORRULES|CODING_STANDARDS)\.md$/i;
+const RULES_PATH_RE =
+  /(^|[/\\])(AGENTS|CLAUDE|GEMINI|CURSORRULES|CODING_STANDARDS)\.md$|(?:^|[/\\])\.cursorrules$|(?:^|[/\\])copilot-instructions\.md$/i;
 const IMAGE_MIME_RE = /^image\//i;
 const NON_IMAGE_EXT_RE = /\.(pdf|mp3|wav|m4a|ogg|flac|mp4|webm|mov)$/i;
+const DETAIL_CAP_WARN_CHARS = 240_000;
 
 function itemRichnessScore(item: OrchestrationV2TurnItem): number {
   let score = 0;
@@ -369,8 +398,12 @@ function classifyDynamicTool(
     const cmd = stringField(inp, ["CommandLine", "command", "cmd", "toolSummary"]);
     return { category: "shell", label: compactText(cmd || normalized) };
   }
-  if (FILE_TOOL_RE.test(normalized)) {
-    const path = pathVal || stringField(inp, ["pattern", "query"]);
+  if (READ_TOOL_RE.test(normalized)) {
+    const path = pathVal || stringField(inp, ["pattern", "query", "SearchPath", "DirectoryPath"]);
+    return { category: "read", label: compactText(path || normalized) };
+  }
+  if (EDIT_TOOL_RE.test(normalized)) {
+    const path = pathVal || stringField(inp, ["TargetFile", "target_file"]);
     return { category: "files", label: compactText(path || normalized) };
   }
   const summary = stringField(inp, ["toolSummary", "query", "url", "path", "title"]);
@@ -446,7 +479,7 @@ function itemBelongsToActiveProviderThread(
 }
 
 export function analyzeThreadContext(input: AnalyzeThreadContextInput): ContextSnapshot {
-  const { projection, contextWindow, provider, serverSettings, modelLabel } = input;
+  const { projection, contextWindow, provider, serverSettings, modelLabel, ruleFiles } = input;
   const activeProviderThread = getActiveProviderThread(projection);
   const activeProviderThreadId = activeProviderThread?.id ?? null;
 
@@ -931,43 +964,85 @@ export function analyzeThreadContext(input: AnalyzeThreadContextInput): ContextS
       }
     }
   }
-  const skillNames: string[] = [];
-  let skillsCatalogChars = 0;
-  if (provider?.skills) {
-    for (const skill of provider.skills) {
-      if (skill.name && skill.enabled) {
-        skillNames.push(skill.name);
-        skillsCatalogChars +=
-          skill.name.length + (skill.description?.length ?? 0) + (skill.path?.length ?? 0) + 16;
-      }
-    }
-  }
+  const enabledSkills = (provider?.skills ?? []).filter(
+    (skill) => Boolean(skill.name) && skill.enabled,
+  );
+  const skillNames = enabledSkills.map((skill) => skill.name);
 
   // Authoritative measured total & limit from T3 Code's ContextWindowSnapshot.
   const measured = contextWindow && contextWindow.usedTokens > 0 ? contextWindow.usedTokens : 0;
   const rawMax = contextWindow?.maxTokens ?? null;
   const limit: number | null = rawMax !== null && rawMax > 0 ? rawMax : null;
 
-  // Attribute enabled provider skill catalog descriptions into Setup -> Skills when there is
-  // unattributed prompt headroom, matching how harnesses inject the skills index every turn.
-  const preCatalogEst = Array.from(bucketsMap.values()).reduce((sum, b) => sum + b.estTok, 0);
-  const skillCatalogTok = estimateTokens(skillsCatalogChars, 3.5);
-  if (
-    skillNames.length > 0 &&
-    skillCatalogTok > 0 &&
-    (measured <= 0 || preCatalogEst + skillCatalogTok <= measured)
-  ) {
-    pushBucketItem(bucketsMap, rawItems, {
-      id: "setup:skills-catalog",
-      category: "skills",
-      slot: "setup",
-      label: `${msg("Loaded skills catalog")} (${skillNames.length})`,
-      meta: "skills catalog",
-      tokens: skillCatalogTok,
-      chars: skillsCatalogChars,
-      previewText: skillNames.join("\n"),
-      rawPayload: provider?.skills?.filter((s) => s.enabled) ?? skillNames,
+  // Attribute workspace rule files (AGENTS.md, CLAUDE.md, GEMINI.md, etc.) into Setup -> Rules
+  // when they were not already counted via an explicit file read in the current epoch.
+  if (ruleFiles && ruleFiles.length > 0) {
+    const existingRuleLabels = new Set(
+      (bucketsMap.get("rules")?.items ?? []).map((it) => it.label.toLowerCase()),
+    );
+    let runningEst = Array.from(bucketsMap.values()).reduce((sum, b) => sum + b.estTok, 0);
+    for (const ruleFile of ruleFiles) {
+      const baseName = ruleFile.path.split(/[\\/]/).at(-1)?.toLowerCase() ?? ruleFile.path;
+      const alreadyCounted = Array.from(existingRuleLabels).some((lbl) => lbl.includes(baseName));
+      if (alreadyCounted) continue;
+      const chars = ruleFile.contents.length;
+      const tokens = estimateTokens(chars, 3.8);
+      if (tokens <= 0) continue;
+      if (measured > 0 && runningEst + tokens > measured) continue;
+      pushBucketItem(bucketsMap, rawItems, {
+        id: `setup:rule:${ruleFile.path}`,
+        category: "rules",
+        slot: "setup",
+        label: ruleFile.path,
+        meta: ruleFile.truncated ? "workspace rules (truncated)" : "workspace rules",
+        tokens,
+        chars,
+        previewText: ruleFile.contents,
+        rawPayload: {
+          path: ruleFile.path,
+          byteLength: ruleFile.byteLength,
+          truncated: ruleFile.truncated,
+        },
+      });
+      runningEst += tokens;
+    }
+  }
+
+  // Attribute each enabled provider skill's catalog metadata individually into Setup -> Skills
+  // when prompt headroom allows, so users can inspect every loaded skill across Claude, Codex,
+  // and Antigravity.
+  if (enabledSkills.length > 0) {
+    const skillEntries = enabledSkills.map((skill) => {
+      const desc = skill.description ?? "";
+      const pathStr = skill.path ?? "";
+      const chars = skill.name.length + desc.length + pathStr.length + 16;
+      return {
+        skill,
+        chars,
+        tokens: estimateTokens(chars, 3.5),
+        previewText: [skill.name, pathStr, desc].filter(Boolean).join("\n"),
+      };
     });
+    const totalSkillCatalogTok = skillEntries.reduce((sum, entry) => sum + entry.tokens, 0);
+    const preCatalogEst = Array.from(bucketsMap.values()).reduce((sum, b) => sum + b.estTok, 0);
+    if (
+      totalSkillCatalogTok > 0 &&
+      (measured <= 0 || preCatalogEst + totalSkillCatalogTok <= measured)
+    ) {
+      for (const entry of skillEntries) {
+        pushBucketItem(bucketsMap, rawItems, {
+          id: `setup:skill:${entry.skill.name}`,
+          category: "skills",
+          slot: "setup",
+          label: entry.skill.name,
+          meta: "skill catalog",
+          tokens: entry.tokens,
+          chars: entry.chars,
+          previewText: entry.previewText,
+          rawPayload: entry.skill,
+        });
+      }
+    }
   }
 
   // When a completed compaction omitted afterTokenCount and summary text (e.g. Claude native
@@ -1154,7 +1229,8 @@ export function analyzeThreadContext(input: AnalyzeThreadContextInput): ContextS
       categories.add("compaction");
     }
 
-    const turnModel = turn.model ?? null;
+    const turnMetrics = computeTurnMetrics(turn, modelLabel, serverSettings);
+    const turnModel = turnMetrics.model;
     const modelSwitched =
       i > 0 && turnModel !== null && prevModel !== null && turnModel !== prevModel;
 
@@ -1166,6 +1242,11 @@ export function analyzeThreadContext(input: AnalyzeThreadContextInput): ContextS
       inputTokens: cacheInput,
       cacheRead,
       cacheWrite,
+      outputTokens: turnMetrics.outputTokens,
+      reasoningTokens: turnMetrics.reasoningTokens,
+      durationMs: turnMetrics.durationMs,
+      outputTokPerSec: turnMetrics.outputTokPerSec,
+      costUsd: turnMetrics.costUsd,
       cachePct: stepCachePct,
       primaryCat,
       categories,
@@ -1190,6 +1271,16 @@ export function analyzeThreadContext(input: AnalyzeThreadContextInput): ContextS
       inputTokens: contextWindow?.inputTokens ?? 0,
       cacheRead: contextWindow?.cachedInputTokens ?? 0,
       cacheWrite: 0,
+      outputTokens: contextWindow?.outputTokens ?? 0,
+      reasoningTokens: contextWindow?.reasoningOutputTokens ?? 0,
+      durationMs: contextWindow?.durationMs ?? null,
+      outputTokPerSec:
+        contextWindow?.durationMs &&
+        contextWindow.durationMs >= 200 &&
+        (contextWindow.outputTokens ?? 0) > 0
+          ? (contextWindow.outputTokens ?? 0) / (contextWindow.durationMs / 1000)
+          : null,
+      costUsd: null,
       cachePct:
         contextWindow?.inputTokens && contextWindow.inputTokens > 0
           ? Math.round(
@@ -1206,6 +1297,64 @@ export function analyzeThreadContext(input: AnalyzeThreadContextInput): ContextS
       model: modelLabel,
     });
   }
+
+  // Aggregate cumulative billed tokens, cost, cache savings, and output throughput across all kept turns.
+  let sessionInputTokens = 0;
+  let sessionUncachedInputTokens = 0;
+  let sessionCachedInputTokens = 0;
+  let sessionCacheCreationTokens = 0;
+  let sessionOutputTokens = 0;
+  let sessionReasoningTokens = 0;
+  let sessionDurationMs = 0;
+  let timedOutputTokens = 0;
+  let sessionCostTotal = 0;
+  let hasAnyCost = false;
+  let sessionCacheSavingsUsd = 0;
+  let hasOverrideCost = false;
+
+  for (const turn of keptTurns) {
+    const m = computeTurnMetrics(turn, modelLabel, serverSettings);
+    sessionInputTokens += m.inputTokens;
+    sessionUncachedInputTokens += m.uncachedInputTokens;
+    sessionCachedInputTokens += m.cachedInputTokens;
+    sessionCacheCreationTokens += m.cacheCreationTokens;
+    sessionOutputTokens += m.outputTokens;
+    sessionReasoningTokens += m.reasoningTokens;
+    if (m.durationMs !== null && m.durationMs > 0) {
+      sessionDurationMs += m.durationMs;
+      if (m.outputTokens > 0) timedOutputTokens += m.outputTokens;
+    }
+    if (m.costUsd !== null) {
+      sessionCostTotal += m.costUsd;
+      hasAnyCost = true;
+      sessionCacheSavingsUsd += m.cacheSavingsUsd;
+      if (m.costSource === "override") hasOverrideCost = true;
+    }
+  }
+
+  const cappedItemCount = rawItems.filter(
+    (item) =>
+      item.chars >= DETAIL_CAP_WARN_CHARS || item.previewText.includes("Tool result is too large"),
+  ).length;
+
+  const sessionUsage: ContextSessionUsageSummary = {
+    totalTokens: sessionInputTokens + sessionOutputTokens,
+    inputTokens: sessionInputTokens,
+    uncachedInputTokens: sessionUncachedInputTokens,
+    cachedInputTokens: sessionCachedInputTokens,
+    cacheCreationTokens: sessionCacheCreationTokens,
+    outputTokens: sessionOutputTokens,
+    reasoningTokens: sessionReasoningTokens,
+    durationMs: sessionDurationMs,
+    outputTokPerSec:
+      sessionDurationMs >= 200 && timedOutputTokens > 0
+        ? timedOutputTokens / (sessionDurationMs / 1000)
+        : null,
+    costUsd: hasAnyCost ? sessionCostTotal : null,
+    cacheSavingsUsd: sessionCacheSavingsUsd,
+    costSource: !hasAnyCost ? "unpriced" : hasOverrideCost ? "override" : "builtin",
+    cappedItemCount,
+  };
 
   const totalCacheInput = sessCacheRead + sessCacheFresh;
   const sessCachePct = totalCacheInput > 0 ? (sessCacheRead / totalCacheInput) * 100 : 0;
@@ -1264,6 +1413,7 @@ export function analyzeThreadContext(input: AnalyzeThreadContextInput): ContextS
     cacheMissCount,
     hasCacheData,
     promptCacheExpiresAt,
+    sessionUsage,
     updatedAt: contextWindow?.updatedAt ?? null,
   };
 }
