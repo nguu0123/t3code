@@ -22,7 +22,7 @@ on:
       branch:
         description: "Fork feature branch containing the custom UI commits"
         required: false
-        default: "feat/context-inspector-ui"
+        default: "nguu0123/custom-ui"
 
 permissions:
   contents: write
@@ -39,7 +39,7 @@ jobs:
     timeout-minutes: 25
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      BRANCH: ${{ github.event.inputs.branch || 'feat/context-inspector-ui' }}
+      BRANCH: ${{ github.event.inputs.branch || 'nguu0123/custom-ui' }}
     steps:
       - name: Resolve target upstream release tag
         id: resolve
@@ -162,7 +162,8 @@ jobs:
         run: |
           vp test run \
             apps/web/src/components/context/treemapLayout.test.ts \
-            apps/web/src/components/context/contextAnalyzer.test.ts
+            apps/web/src/components/context/contextAnalyzer.test.ts \
+            apps/web/src/components/context/contextPricing.test.ts
 
       - name: Build custom web frontend
         if: steps.resolve.outputs.skip != 'true'
