@@ -27,7 +27,7 @@ import {
 import { NvimHelpDialog } from "./NvimHelpDialog";
 import { activateHintElement, collectVisibleHintTargets, type HintTarget } from "./nvimHints";
 
-const CHORD_TIMEOUT_MS = 1_400;
+const AMBIGUOUS_CHORD_TIMEOUT_MS = 2_500;
 const PANE_SCROLL_STEP_PX = 96;
 
 interface WhichKeyCandidate {
@@ -43,31 +43,19 @@ function isFloatingOverlayOpen(doc: Document): boolean {
 
 function findBestScrollableIn(root: Element | null): HTMLElement | null {
   if (!root) return null;
-  const candidates: HTMLElement[] = [];
-  if (root instanceof HTMLElement) candidates.push(root);
-  const viewports = root.querySelectorAll<HTMLElement>(
-    '[data-slot="scroll-area-viewport"], [data-timeline-scroll], [style*="overflow"], .overflow-y-auto, .overflow-auto',
-  );
-  for (const el of viewports) candidates.push(el);
-  if (candidates.length <= 1) {
-    for (const el of root.querySelectorAll<HTMLElement>("div, section, main")) {
-      if (el.scrollHeight > el.clientHeight + 8) {
-        const style = root.ownerDocument.defaultView?.getComputedStyle(el);
-        if (style && (style.overflowY === "auto" || style.overflowY === "scroll")) {
-          candidates.push(el);
-        }
-      }
-    }
+  if (root instanceof HTMLElement && root.scrollHeight > root.clientHeight + 4) {
+    return root;
   }
+  const viewports = root.querySelectorAll<HTMLElement>(
+    '[data-slot="scroll-area-viewport"], [data-timeline-scroll], .overflow-y-auto, .overflow-auto',
+  );
   let best: HTMLElement | null = null;
-  let bestArea = 0;
-  for (const el of candidates) {
+  let bestHeight = 0;
+  for (const el of viewports) {
+    if (el.offsetParent === null) continue;
     if (el.scrollHeight <= el.clientHeight + 4) continue;
-    const rect = el.getBoundingClientRect();
-    if (rect.width < 40 || rect.height < 40) continue;
-    const area = rect.width * rect.height;
-    if (area > bestArea) {
-      bestArea = area;
+    if (el.clientHeight > bestHeight) {
+      bestHeight = el.clientHeight;
       best = el;
     }
   }
@@ -106,11 +94,12 @@ function resolvePaneRoot(doc: Document, pane: NvimPane): Element | null {
 function visibleSidebarThreads(doc: Document): ReadonlyArray<HTMLElement> {
   const sidebar = doc.querySelector('[data-slot="sidebar"]');
   if (!sidebar) return [];
-  const items = Array.from(sidebar.querySelectorAll<HTMLElement>("[data-thread-item]"));
-  return items.filter((el) => {
-    const rect = el.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0;
-  });
+  const items = sidebar.querySelectorAll<HTMLElement>("[data-thread-item]");
+  const visible: HTMLElement[] = [];
+  for (const el of items) {
+    if (el.offsetParent !== null) visible.push(el);
+  }
+  return visible;
 }
 
 function stepSidebarThread(
@@ -129,7 +118,10 @@ function stepSidebarThread(
       item.getAttribute("aria-current") === "page",
   );
   if (idx < 0) idx = direction === "next" ? -1 : items.length;
-  const nextIdx = direction === "next" ? Math.min(items.length - 1, idx + 1) : Math.max(0, idx - 1);
+  const nextIdx =
+    direction === "next"
+      ? (idx + 1 + items.length) % items.length
+      : (idx - 1 + items.length) % items.length;
   const target = items[nextIdx];
   if (!target) return false;
   const focusable = target.matches("button, a[href], [tabindex]")
@@ -142,21 +134,23 @@ function stepSidebarThread(
 }
 
 function isSidebarVisible(doc: Document): boolean {
-  const sidebar = doc.querySelector('[data-slot="sidebar"]');
+  const sidebar = doc.querySelector<HTMLElement>('[data-slot="sidebar"]');
   if (!sidebar) return false;
-  const rect = sidebar.getBoundingClientRect();
-  return rect.width > 40 && rect.height > 40;
+  return sidebar.offsetWidth > 40 && sidebar.offsetHeight > 40;
+}
+
+function countRightPanelTabs(doc: Document): number {
+  const tabList = doc.querySelector("[data-right-panel-tab-list]");
+  if (!tabList) return 0;
+  return tabList.querySelectorAll('[role="tab"]').length;
 }
 
 function focusPaneElement(doc: Document, pane: NvimPane): void {
   const active = doc.activeElement;
-  if (pane === "terminal") {
-    const termRoot = resolvePaneRoot(doc, "terminal");
-    const termInput = termRoot?.querySelector<HTMLElement>("textarea, .xterm-helper-textarea");
-    termInput?.focus();
-    return;
-  }
-  if (active instanceof HTMLElement && isEditableFocused(active)) {
+  if (
+    active instanceof HTMLElement &&
+    (isEditableFocused(active) || getTerminalFocusOwner(doc) !== null)
+  ) {
     active.blur();
   }
   if (pane === "sidebar") {
@@ -174,6 +168,35 @@ function focusPaneElement(doc: Document, pane: NvimPane): void {
       target.focus({ preventScroll: true });
     }
   }
+}
+
+function focusInsertTargetForPane(
+  doc: Document,
+  pane: NvimPane,
+  focusComposer: (() => void) | undefined,
+): void {
+  if (pane === "terminal") {
+    const termRoot = resolvePaneRoot(doc, "terminal");
+    const termInput = termRoot?.querySelector<HTMLElement>("textarea, .xterm-helper-textarea");
+    if (termInput) {
+      termInput.focus();
+      return;
+    }
+  }
+  if (pane === "rightPanel") {
+    const panelRoot = resolvePaneRoot(doc, "rightPanel");
+    const editable = panelRoot?.querySelector<HTMLElement>(
+      'textarea:not([disabled]), input:not([type="hidden"]):not([disabled]), [contenteditable="true"]',
+    );
+    if (editable) {
+      const rect = editable.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        editable.focus();
+        return;
+      }
+    }
+  }
+  focusComposer?.();
 }
 
 export function NvimNavigationHost() {
@@ -194,8 +217,13 @@ export function NvimNavigationHost() {
 
   const chordTimerRef = useRef<number | null>(null);
   const pendingFallbackRef = useRef<NvimActionId | null>(null);
+  const suppressAutoInsertUntilRef = useRef<number>(0);
 
   const resolvedBindings = resolveNvimBindings(config);
+
+  const suppressAutoInsert = (ms = 450) => {
+    suppressAutoInsertUntilRef.current = Date.now() + ms;
+  };
 
   const clearPendingChord = () => {
     if (chordTimerRef.current !== null) {
@@ -217,6 +245,8 @@ export function NvimNavigationHost() {
     if (next !== activePane) {
       prevPaneRef.current = activePane;
     }
+    suppressAutoInsert();
+    setMode("normal");
     setActivePane(next);
     focusPaneElement(document, next);
   };
@@ -259,9 +289,10 @@ export function NvimNavigationHost() {
 
     switch (actionId) {
       case "mode.insert": {
-        setActivePane("chat");
+        suppressAutoInsertUntilRef.current = 0;
+        if (activePane === "sidebar") setActivePane("chat");
         setMode("insert");
-        chat?.focusComposer();
+        focusInsertTargetForPane(document, activePane, chat?.focusComposer);
         return;
       }
       case "mode.toggleEnabled": {
@@ -308,7 +339,7 @@ export function NvimNavigationHost() {
         if (rightOpen) order.push("rightPanel");
         const cur = activePane === "terminal" ? "chat" : activePane;
         const idx = order.indexOf(cur);
-        const next = order[Math.max(0, idx - 1)] ?? "chat";
+        const next = order[(idx - 1 + order.length) % order.length] ?? "chat";
         switchPane(next);
         return;
       }
@@ -319,19 +350,19 @@ export function NvimNavigationHost() {
         if (rightOpen) order.push("rightPanel");
         const cur = activePane === "terminal" ? "chat" : activePane;
         const idx = order.indexOf(cur);
-        const next = order[Math.min(order.length - 1, idx + 1)] ?? "chat";
+        const next = order[(idx + 1) % order.length] ?? "chat";
         switchPane(next);
         return;
       }
       case "pane.down": {
-        if (termOpen && activePane !== "terminal") {
-          switchPane("terminal");
+        if (termOpen) {
+          switchPane(activePane === "terminal" ? "chat" : "terminal");
         }
         return;
       }
       case "pane.up": {
-        if (activePane === "terminal") {
-          switchPane("chat");
+        if (termOpen) {
+          switchPane(activePane === "terminal" ? "chat" : "terminal");
         }
         return;
       }
@@ -347,27 +378,58 @@ export function NvimNavigationHost() {
         }
         return;
       }
-      case "rightPanel.tabPrev":
-        chat?.cycleRightPanelTab("previous");
+      case "rightPanel.tabPrev": {
+        suppressAutoInsert();
+        if (activePane === "rightPanel" && rightOpen && countRightPanelTabs(document) >= 2) {
+          chat?.cycleRightPanelTab("previous");
+          return;
+        }
+        const order: NvimPane[] = [];
+        if (sideOpen) order.push("sidebar");
+        order.push("chat");
+        if (rightOpen) order.push("rightPanel");
+        const cur = activePane === "terminal" ? "chat" : activePane;
+        const idx = order.indexOf(cur);
+        switchPane(order[(idx - 1 + order.length) % order.length] ?? "chat");
         return;
-      case "rightPanel.tabNext":
-        chat?.cycleRightPanelTab("next");
+      }
+      case "rightPanel.tabNext": {
+        suppressAutoInsert();
+        if (activePane === "rightPanel" && rightOpen && countRightPanelTabs(document) >= 2) {
+          chat?.cycleRightPanelTab("next");
+          return;
+        }
+        const order: NvimPane[] = [];
+        if (sideOpen) order.push("sidebar");
+        order.push("chat");
+        if (rightOpen) order.push("rightPanel");
+        const cur = activePane === "terminal" ? "chat" : activePane;
+        const idx = order.indexOf(cur);
+        switchPane(order[(idx + 1) % order.length] ?? "chat");
         return;
+      }
       case "rightPanel.openFiles":
+        suppressAutoInsert();
         chat?.openFiles();
+        setMode("normal");
         setActivePane("rightPanel");
         return;
       case "rightPanel.openContext":
+        suppressAutoInsert();
         chat?.openContext();
+        setMode("normal");
         setActivePane("rightPanel");
         return;
       case "rightPanel.toggleDiff":
+        suppressAutoInsert();
         chat?.toggleDiff();
         return;
       case "rightPanel.toggle":
+        suppressAutoInsert();
         chat?.toggleRightPanel();
         return;
       case "rightPanel.close":
+        suppressAutoInsert();
         chat?.closeRightPanel();
         return;
       case "rightPanel.toggleMaximized":
@@ -386,6 +448,7 @@ export function NvimNavigationHost() {
         sidebar.toggleSidebar();
         return;
       case "terminal.toggle":
+        suppressAutoInsert();
         chat?.toggleTerminal();
         return;
       case "modelPicker.toggle":
@@ -395,9 +458,11 @@ export function NvimNavigationHost() {
         dispatchCommandPalette({ _tag: "OpenNewThreadIn" });
         return;
       case "thread.prev":
+        suppressAutoInsert();
         stepSidebarThread(document, "previous", true);
         return;
       case "thread.next":
+        suppressAutoInsert();
         stepSidebarThread(document, "next", true);
         return;
       case "thread.stop":
@@ -427,12 +492,24 @@ export function NvimNavigationHost() {
     const target = event.target;
     if (!(target instanceof HTMLElement)) return;
     if (target.closest("[data-nvim-ui]")) return;
-    if (getTerminalFocusOwner(document) !== null) {
+    const isTerminal = getTerminalFocusOwner(document) !== null;
+    const isEditable = isEditableFocused(target);
+    // Keep Normal mode when T3 Code tries to auto-focus an input or terminal during pane/tab switches.
+    if (
+      (isEditable || isTerminal) &&
+      !isFloatingOverlayOpen(document) &&
+      Date.now() < suppressAutoInsertUntilRef.current
+    ) {
+      target.blur();
+      setMode("normal");
+      return;
+    }
+    if (isTerminal) {
       setActivePane("terminal");
       setMode("insert");
       return;
     }
-    if (isEditableFocused(target)) {
+    if (isEditable) {
       setMode("insert");
       return;
     }
@@ -520,27 +597,54 @@ export function NvimNavigationHost() {
     const activeEl = document.activeElement;
     const inEditable = isEditableFocused(activeEl);
 
-    // In Insert mode (composer or input): Esc leaves Insert -> Normal without stopping agent.
+    // In Insert mode (composer or input): Esc leaves Insert -> Normal without stopping agent,
+    // and Ctrl-h/j/k/l/\ switches panes directly in Normal mode.
     if (inEditable) {
       if (event.key === "Escape" && !event.ctrlKey && !event.metaKey && !event.altKey) {
         event.preventDefault();
         event.stopPropagation();
+        suppressAutoInsert(250);
         if (activeEl instanceof HTMLElement) activeEl.blur();
         setMode("normal");
         clearPendingChord();
+        return;
+      }
+      if (
+        token === "C-h" ||
+        token === "C-j" ||
+        token === "C-k" ||
+        token === "C-l" ||
+        token === "C-\\"
+      ) {
+        const match = matchNvimChord([token], resolvedBindings);
+        if (match.kind === "exact") {
+          event.preventDefault();
+          event.stopPropagation();
+          executeAction(match.binding.actionId);
+        }
       }
       return;
     }
 
-    // Normal mode: Esc cancels pending chord first.
-    if (event.key === "Escape" && pendingTokens.length > 0) {
-      event.preventDefault();
-      event.stopPropagation();
-      clearPendingChord();
-      return;
+    // Normal mode: Esc cancels pending chord, Enter confirms an ambiguous fallback immediately.
+    if (pendingTokens.length > 0) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        clearPendingChord();
+        return;
+      }
+      if (event.key === "Enter" && pendingFallbackRef.current !== null) {
+        event.preventDefault();
+        event.stopPropagation();
+        const fallbackAction = pendingFallbackRef.current;
+        clearPendingChord();
+        executeAction(fallbackAction);
+        return;
+      }
     }
 
-    // Enter inside sidebar opens the focused thread row.
+    // Enter inside sidebar opens the focused thread row and keeps Normal mode.
     if (
       event.key === "Enter" &&
       !event.ctrlKey &&
@@ -550,6 +654,7 @@ export function NvimNavigationHost() {
       activeEl instanceof HTMLElement &&
       activeEl.closest('[data-slot="sidebar"]')
     ) {
+      suppressAutoInsert(600);
       return;
     }
 
@@ -571,17 +676,22 @@ export function NvimNavigationHost() {
       event.stopPropagation();
       if (chordTimerRef.current !== null) {
         window.clearTimeout(chordTimerRef.current);
+        chordTimerRef.current = null;
       }
       pendingFallbackRef.current = match.exactFallback?.actionId ?? null;
       setPendingTokens(nextSeq);
       setWhichKey(match.candidates);
-      chordTimerRef.current = window.setTimeout(() => {
-        const fallbackAction = pendingFallbackRef.current;
-        clearPendingChord();
-        if (fallbackAction) {
-          executeAction(fallbackAction);
-        }
-      }, CHORD_TIMEOUT_MS);
+      // Only auto-resolve when a prefix also has an exact fallback (e.g. `<leader> t` vs `<leader> t h`).
+      // Pure prefixes like `<Space>` stay open until you press the next key, click, or press Esc.
+      if (match.exactFallback !== null) {
+        chordTimerRef.current = window.setTimeout(() => {
+          const fallbackAction = pendingFallbackRef.current;
+          clearPendingChord();
+          if (fallbackAction) {
+            executeAction(fallbackAction);
+          }
+        }, AMBIGUOUS_CHORD_TIMEOUT_MS);
+      }
       return;
     }
 
@@ -593,15 +703,23 @@ export function NvimNavigationHost() {
     }
   });
 
+  const handlePointerDown = useEffectEvent((event: PointerEvent) => {
+    if (pendingTokens.length === 0) return;
+    if (event.target instanceof HTMLElement && event.target.closest("[data-nvim-ui]")) return;
+    clearPendingChord();
+  });
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers global capture-phase keyboard and focus listeners for Neovim modal navigation
   useEffect(() => {
     const unmountHost = registerNvimHostMount();
     window.addEventListener("keydown", handleKeyDown, true);
     document.addEventListener("focusin", handleFocusIn, true);
+    document.addEventListener("pointerdown", handlePointerDown, true);
     return () => {
       unmountHost();
       window.removeEventListener("keydown", handleKeyDown, true);
       document.removeEventListener("focusin", handleFocusIn, true);
+      document.removeEventListener("pointerdown", handlePointerDown, true);
       if (chordTimerRef.current !== null) {
         window.clearTimeout(chordTimerRef.current);
       }
