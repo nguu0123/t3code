@@ -172,6 +172,11 @@ const SAMPLE_SNAPSHOT: ContextSnapshot = {
       inputTokens: 38_000,
       cacheRead: 25_000,
       cacheWrite: 0,
+      outputTokens: 1_200,
+      reasoningTokens: 400,
+      durationMs: 24_000,
+      outputTokPerSec: 50,
+      costUsd: 0.11,
       cachePct: 66,
       primaryCat: "compaction",
       categories: new Set(["compaction"]),
@@ -188,6 +193,11 @@ const SAMPLE_SNAPSHOT: ContextSnapshot = {
       inputTokens: 44_000,
       cacheRead: 34_800,
       cacheWrite: 0,
+      outputTokens: 2_400,
+      reasoningTokens: 800,
+      durationMs: 40_000,
+      outputTokPerSec: 60,
+      costUsd: 0.14,
       cachePct: 79,
       primaryCat: "reasoning",
       categories: new Set(["reasoning", "shell"]),
@@ -240,6 +250,21 @@ const SAMPLE_SNAPSHOT: ContextSnapshot = {
   cacheMissCount: 0,
   hasCacheData: true,
   promptCacheExpiresAt: null,
+  sessionUsage: {
+    totalTokens: 85_600,
+    inputTokens: 82_000,
+    uncachedInputTokens: 22_200,
+    cachedInputTokens: 59_800,
+    cacheCreationTokens: 0,
+    outputTokens: 3_600,
+    reasoningTokens: 1_200,
+    durationMs: 64_000,
+    outputTokPerSec: 56.25,
+    costUsd: 0.25,
+    cacheSavingsUsd: 0.27,
+    costSource: "builtin",
+    cappedItemCount: 0,
+  },
   updatedAt: "2026-12-22T20:05:00.000Z",
 };
 
@@ -254,6 +279,8 @@ describe("ContextPanelView", () => {
     await expect.element(page.getByText("5%")).toBeVisible();
     await expect.element(page.getByText("45k / 1M")).toBeVisible();
     await expect.element(page.getByText("Cache hit 72.93%")).toBeVisible();
+    await expect.element(page.getByText("86k tok · 56.3 tok/s · $0.25")).toBeVisible();
+    await expect.element(page.getByText("claude-opus-5-6")).not.toBeInTheDocument();
     await expect.element(page.getByText("Context used")).toBeVisible();
     await expect.element(page.getByText("Added over time")).toBeVisible();
 

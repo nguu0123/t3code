@@ -4,6 +4,7 @@ export type ContextCategoryId =
   | "compaction"
   | "reasoning"
   | "shell"
+  | "read"
   | "files"
   | "agents"
   | "tools"
@@ -20,6 +21,7 @@ export const SESSION_CATEGORY_IDS: ReadonlyArray<ContextCategoryId> = [
   "compaction",
   "reasoning",
   "shell",
+  "read",
   "files",
   "agents",
   "tools",
@@ -97,6 +99,7 @@ function buildPalette(dark: boolean): ContextPalette {
   const indigoAccent = dark ? "oklch(0.72 0.13 275)" : "oklch(0.52 0.15 275)";
   const pinkAccent = dark ? "oklch(0.74 0.12 345)" : "oklch(0.54 0.15 345)";
   const cyanAccent = dark ? "oklch(0.75 0.11 205)" : "oklch(0.52 0.12 205)";
+  const tealAccent = dark ? "oklch(0.76 0.11 182)" : "oklch(0.50 0.12 182)";
   const orangeAccent = dark ? "oklch(0.76 0.12 58)" : "oklch(0.56 0.14 55)";
   const amberAccent = dark ? "oklch(0.79 0.13 84)" : "oklch(0.58 0.14 78)";
 
@@ -125,7 +128,8 @@ function buildPalette(dark: boolean): ContextPalette {
         12,
       ),
       shell: makeTone("shell", msg("Shell"), msg("Shell"), "var(--success)", dark, 12),
-      files: makeTone("files", msg("Files"), msg("Files"), "var(--info)", dark, 13),
+      read: makeTone("read", msg("Read & search"), msg("Read"), tealAccent, dark, 12),
+      files: makeTone("files", msg("File edits"), msg("Files"), "var(--info)", dark, 13),
       agents: makeTone("agents", msg("Subagents"), msg("Subagents"), indigoAccent, dark, 13),
       tools: makeTone("tools", msg("Tools"), msg("Tools"), slateAccent, dark, 10),
       media: makeTone("media", msg("Images"), msg("Images"), orangeAccent, dark, 12),

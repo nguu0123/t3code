@@ -2,7 +2,7 @@
 set -euo pipefail
 
 REPO="${T3_CUSTOM_UI_REPO:-nguu0123/t3code}"
-DEST_DIR="${T3_CUSTOM_UI_DIR:-$HOME/t3code-context-dist}"
+DEST_DIR="${T3_CUSTOM_UI_DIR:-$HOME/t3code-nguu0123-custom}"
 REQUESTED_VERSION=""
 FORCE=0
 CHECK_ONLY=0
@@ -17,7 +17,7 @@ T3 Code Desktop watches index.html and reloads automatically.
 
 Options:
   --version <vX.Y.Z>   Override auto-detected T3 Code version (e.g. v0.1.17)
-  --dir <path>         Target folder (default: ~/t3code-context-dist)
+  --dir <path>         Target folder (default: ~/t3code-nguu0123-custom)
   --repo <owner/repo>  Fork repository (default: nguu0123/t3code)
   --force              Re-download even if the same build is already installed
   --check              Print detected version and remote status without modifying files

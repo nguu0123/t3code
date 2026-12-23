@@ -294,8 +294,13 @@ export function ContextLedgerSection({
             {selectedCat === "unattributed" ? (
               <div className="flex flex-col gap-1.5 border-t border-border/40 bg-muted/25 py-2.5 pr-3 pl-8.5 text-2xs leading-relaxed text-muted-foreground">
                 <p>
-                  {gt`Tokens counted by the provider that external harnesses (Claude Code, Codex, Antigravity) do not send verbatim to T3 Code: system prompt, built-in tool definitions, MCP schemas, AGENTS.md, and truncated tool outputs.`}
+                  {gt`Tokens counted by the provider that external harnesses (Claude Code, Codex, Antigravity) do not send verbatim to T3 Code: system prompt, built-in tool definitions, MCP schemas, and clipped tool outputs.`}
                 </p>
+                {snapshot.sessionUsage.cappedItemCount > 0 ? (
+                  <p className="text-foreground/85">
+                    {gt`${snapshot.sessionUsage.cappedItemCount} tool output(s) reached the 256 KB wire detail cap.`}
+                  </p>
+                ) : null}
                 {snapshot.setupSummary.mcpServerNames.length > 0 ? (
                   <p className="text-foreground/85">
                     {gt`Enabled MCP servers (${snapshot.setupSummary.mcpServerNames.length}): ${snapshot.setupSummary.mcpServerNames.join(", ")}`}
