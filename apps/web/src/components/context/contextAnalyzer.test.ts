@@ -8,6 +8,7 @@ import {
   computeReconcile,
   formatContextPercent,
   formatContextTokens,
+  mergeContextProjections,
 } from "./contextAnalyzer";
 
 function dt(iso: string) {
@@ -313,5 +314,235 @@ describe("contextAnalyzer", () => {
     expect(snap.setupBuckets.some((b) => b.id === "mcp")).toBe(true);
     // Fallback compaction trigger is 85% of 1,048,576.
     expect(snap.compactionTrigger).toBe(1_048_576 - Math.round(1_048_576 * 0.15));
+  });
+
+  it("merges full uncompacted snapshot with live bounded projection without losing full tool outputs", () => {
+    const full = makeProjection({
+      turnItems: [
+        {
+          id: "cmd-old",
+          type: "command_execution",
+          ordinal: 1,
+          runId: "run-1",
+          providerThreadId: "pt-1",
+          providerTurnId: "turn-1",
+          input: "pytest",
+          output: "passed\n".repeat(4_000),
+          exitCode: 0,
+          updatedAt: dt("2026-12-22T20:01:00.000Z"),
+        },
+        {
+          id: "cmd-live",
+          type: "command_execution",
+          ordinal: 2,
+          runId: "run-1",
+          providerThreadId: "pt-1",
+          providerTurnId: "turn-2",
+          input: "git diff",
+          output: "short",
+          exitCode: 0,
+          updatedAt: dt("2026-12-22T20:02:00.000Z"),
+        },
+      ] as unknown as OrchestrationV2ThreadProjection["turnItems"],
+    });
+
+    const live = makeProjection({
+      turnItems: [
+        {
+          id: "cmd-old",
+          type: "command_execution",
+          ordinal: 1,
+          runId: "run-1",
+          providerThreadId: "pt-1",
+          providerTurnId: "turn-1",
+          input: "pytest",
+          output: "",
+          outputOmitted: true,
+          exitCode: 0,
+          updatedAt: dt("2026-12-22T20:01:00.000Z"),
+        },
+        {
+          id: "cmd-live",
+          type: "command_execution",
+          ordinal: 2,
+          runId: "run-1",
+          providerThreadId: "pt-1",
+          providerTurnId: "turn-2",
+          input: "git diff",
+          output: "longer streaming diff output",
+          exitCode: 0,
+          updatedAt: dt("2026-12-22T20:02:05.000Z"),
+        },
+        {
+          id: "msg-new",
+          type: "user_message",
+          ordinal: 3,
+          runId: "run-1",
+          providerThreadId: "pt-1",
+          providerTurnId: "turn-3",
+          messageId: "m-new",
+          text: "fresh follow-up",
+          attachments: [],
+          updatedAt: dt("2026-12-22T20:03:00.000Z"),
+        },
+      ] as unknown as OrchestrationV2ThreadProjection["turnItems"],
+    });
+
+    const merged = mergeContextProjections(full, live);
+    expect(merged.turnItems).toHaveLength(3);
+    const oldItem = merged.turnItems.find((i) => i.id === "cmd-old") as { output?: string };
+    const liveItem = merged.turnItems.find((i) => i.id === "cmd-live") as { output?: string };
+    expect(oldItem.output?.length).toBeGreaterThan(20_000);
+    expect(liveItem.output).toBe("longer streaming diff output");
+    expect(merged.turnItems.some((i) => i.id === "msg-new")).toBe(true);
+  });
+
+  it("classifies t3-code.*, SKILL.md, AGENTS.md, and delegate tools into dedicated categories", () => {
+    const projection = makeProjection({
+      turnItems: [
+        {
+          id: "t-mcp",
+          type: "dynamic_tool",
+          ordinal: 1,
+          runId: "run-1",
+          providerThreadId: "pt-1",
+          providerTurnId: "turn-1",
+          toolName: "t3-code.t3_thread_read",
+          input: { threadId: "abc" },
+          output: "thread transcript ".repeat(200),
+          updatedAt: dt("2026-12-22T20:01:00.000Z"),
+        },
+        {
+          id: "t-skill",
+          type: "dynamic_tool",
+          ordinal: 2,
+          runId: "run-1",
+          providerThreadId: "pt-1",
+          providerTurnId: "turn-1",
+          toolName: "read_file",
+          input: { Path: "/home/user/.agents/skills/commit/SKILL.md" },
+          output: "commit rules ".repeat(200),
+          updatedAt: dt("2026-12-22T20:01:10.000Z"),
+        },
+        {
+          id: "t-rules",
+          type: "dynamic_tool",
+          ordinal: 3,
+          runId: "run-1",
+          providerThreadId: "pt-1",
+          providerTurnId: "turn-1",
+          toolName: "read_file",
+          input: { Path: "/repo/AGENTS.md" },
+          output: "repo rules ".repeat(200),
+          updatedAt: dt("2026-12-22T20:01:20.000Z"),
+        },
+        {
+          id: "t-agent",
+          type: "dynamic_tool",
+          ordinal: 4,
+          runId: "run-1",
+          providerThreadId: "pt-1",
+          providerTurnId: "turn-1",
+          toolName: "delegate_task",
+          input: { role: "research", task: "inspect code" },
+          output: "findings ".repeat(200),
+          updatedAt: dt("2026-12-22T20:01:30.000Z"),
+        },
+      ] as unknown as OrchestrationV2ThreadProjection["turnItems"],
+    });
+
+    const snap = analyzeThreadContext({
+      projection,
+      contextWindow: makeContextWindow({ usedTokens: 50_000 }),
+      provider: {
+        instanceId: "antigravity",
+        driver: "antigravity",
+        displayName: "Antigravity",
+        skills: [
+          {
+            id: "s1",
+            name: "be-ambitious",
+            description: "Raise technical depth using primary sources and verification.",
+            enabled: true,
+          },
+          {
+            id: "s2",
+            name: "disabled-skill",
+            description: "Should not be counted",
+            enabled: false,
+          },
+        ],
+      } as unknown as Parameters<typeof analyzeThreadContext>[0]["provider"],
+      serverSettings: null,
+      modelLabel: "gemini-4-neon",
+    });
+
+    expect(snap.setupBuckets.some((b) => b.id === "mcp")).toBe(true);
+    expect(snap.setupBuckets.some((b) => b.id === "skills")).toBe(true);
+    expect(snap.setupBuckets.some((b) => b.id === "rules")).toBe(true);
+    expect(snap.sessionBuckets.some((b) => b.id === "agents")).toBe(true);
+    expect(snap.setupSummary.skillNames).toEqual(["be-ambitious"]);
+    const skillsBucket = snap.setupBuckets.find((b) => b.id === "skills");
+    expect(skillsBucket?.items.some((i) => i.id === "setup:skills-catalog")).toBe(true);
+  });
+
+  it("infers compaction checkpoint size from prior compaction when latest omits afterTokenCount", () => {
+    const projection = makeProjection({
+      turnItems: [
+        {
+          id: "cmp-prev",
+          type: "compaction",
+          status: "completed",
+          ordinal: 1,
+          runId: "run-1",
+          providerThreadId: "pt-1",
+          providerTurnId: null,
+          driver: "claudeAgent",
+          beforeTokenCount: 200_000,
+          afterTokenCount: 37_000,
+          summary: "",
+          completedAt: dt("2026-12-22T19:00:00.000Z"),
+          updatedAt: dt("2026-12-22T19:00:00.000Z"),
+        },
+        {
+          id: "cmp-latest",
+          type: "compaction",
+          status: "completed",
+          ordinal: 2,
+          runId: "run-1",
+          providerThreadId: "pt-1",
+          providerTurnId: null,
+          driver: "claudeAgent",
+          beforeTokenCount: 250_000,
+          summary: "",
+          completedAt: dt("2026-12-22T20:00:00.000Z"),
+          updatedAt: dt("2026-12-22T20:00:00.000Z"),
+        },
+        {
+          id: "msg-after",
+          type: "user_message",
+          ordinal: 3,
+          runId: "run-1",
+          providerThreadId: "pt-1",
+          providerTurnId: null,
+          messageId: "m-after",
+          text: "Continue please",
+          attachments: [],
+          updatedAt: dt("2026-12-22T20:01:00.000Z"),
+        },
+      ] as unknown as OrchestrationV2ThreadProjection["turnItems"],
+    });
+
+    const snap = analyzeThreadContext({
+      projection,
+      contextWindow: makeContextWindow({ usedTokens: 100_000 }),
+      provider: null,
+      serverSettings: null,
+      modelLabel: "claude-opus-5-6",
+    });
+
+    const checkpoint = snap.buckets.find((b) => b.id === "compaction");
+    expect(checkpoint?.displayTok).toBe(37_000);
+    expect(checkpoint?.items[0]?.meta).toBe("compaction (inferred)");
   });
 });

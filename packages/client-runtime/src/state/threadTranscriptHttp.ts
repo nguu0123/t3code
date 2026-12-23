@@ -31,3 +31,25 @@ export const fetchEnvironmentThreadTranscript = Effect.fn(
       }),
   });
 });
+
+export const fetchEnvironmentFullThreadSnapshot = Effect.fn(
+  "clientRuntime.state.fetchEnvironmentFullThreadSnapshot",
+)(function* (input: {
+  readonly prepared: PreparedConnection;
+  readonly threadId: ThreadId;
+  readonly signer: Option.Option<ManagedRelayDpopSigner["Service"]>;
+  readonly remoteAuthorization?: Option.Option<RemoteEnvironmentAuthorization["Service"]>;
+}) {
+  return yield* executeAuthenticatedEnvironmentHttpRequest({
+    ...input,
+    group: "orchestration",
+    method: "GET",
+    url: (urls) => urls.threadSnapshot({ params: { threadId: input.threadId } }),
+    timeoutMs: 60_000,
+    request: ({ client, headers }) =>
+      client.threadSnapshot({
+        params: { threadId: input.threadId },
+        headers: withOrchestrationProtocolHeader(headers),
+      }),
+  });
+});

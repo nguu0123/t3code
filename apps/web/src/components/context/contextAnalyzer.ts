@@ -122,13 +122,94 @@ export interface AnalyzeThreadContextInput {
 }
 
 const FILE_TOOL_RE =
-  /(^|[._:-])(read|edit|write|patch|grep|glob|ls|list|find|search|file|dir|view|cat)(_|$)/i;
-const SHELL_TOOL_RE = /(^|[._:-])(shell|bash|exec|command|terminal|run_command|sh)(_|$)/i;
-const SUBAGENT_TOOL_RE = /(^|[._:-])(subagent|agent|delegate|task|spawn)(_|$)/i;
-const SKILL_TOOL_RE = /(^|[._:-])(skill|skills|read_skill)(_|$)/i;
-const MCP_TOOL_RE = /(^mcp[_:-]|^t3[_-]|atlassian|grafana|buildbuddy)/i;
+  /(^|[._:-\s])(read|edit|write|patch|grep|glob|ls|list|find|search|file|dir|view|cat)(_|$)/i;
+const SHELL_TOOL_RE = /(^|[._:-\s])(shell|bash|exec|command|terminal|run_command|sh)(_|$)/i;
+const SUBAGENT_TOOL_RE =
+  /(^|[._:-\s])(subagent|agent|delegate|delegate_task|task_status|task|spawn)(_|$)/i;
+const SKILL_TOOL_RE = /(^|[._:-\s])(skill|skills|read_skill)(_|$)/i;
+const MCP_TOOL_RE = /(^mcp[_:-]|^t3[-_.]code\.|^t3[_-]|atlassian|grafana|buildbuddy)/i;
+const SKILL_PATH_RE = /(^|[/\\])skills?[/\\]|SKILL\.md$/i;
+const RULES_PATH_RE = /(^|[/\\])(AGENTS|CLAUDE|GEMINI|CURSORRULES|CODING_STANDARDS)\.md$/i;
 const IMAGE_MIME_RE = /^image\//i;
 const NON_IMAGE_EXT_RE = /\.(pdf|mp3|wav|m4a|ogg|flac|mp4|webm|mov)$/i;
+
+function itemRichnessScore(item: OrchestrationV2TurnItem): number {
+  let score = 0;
+  if ("text" in item && typeof item.text === "string") score += item.text.length;
+  if ("output" in item) {
+    if (typeof item.output === "string") score += item.output.length;
+    else if (item.output !== undefined && item.output !== null) score += 200;
+  }
+  if ("result" in item && typeof item.result === "string") score += item.result.length;
+  if ("diffStr" in item && typeof item.diffStr === "string") score += item.diffStr.length;
+  if ("outputOmitted" in item && item.outputOmitted === true) score -= 10_000;
+  if ("textOmitted" in item && item.textOmitted === true) score -= 10_000;
+  if ("resultOmitted" in item && item.resultOmitted === true) score -= 10_000;
+  return score;
+}
+
+/**
+ * Merges a full uncompacted `threadSnapshot` projection with the live bounded projection
+ * so we get complete historical tool outputs/work items AND real-time streaming updates.
+ */
+export function mergeContextProjections(
+  full: OrchestrationV2ThreadProjection | null,
+  live: OrchestrationV2ThreadProjection,
+): OrchestrationV2ThreadProjection {
+  if (full === null) return live;
+
+  const itemById = new Map<string, OrchestrationV2TurnItem>();
+  for (const item of full.turnItems) {
+    itemById.set(item.id, item);
+  }
+  for (const item of live.turnItems) {
+    const existing = itemById.get(item.id);
+    if (!existing || itemRichnessScore(item) >= itemRichnessScore(existing)) {
+      itemById.set(item.id, item);
+    }
+  }
+
+  const turnById = new Map(full.providerTurns.map((turn) => [turn.id, turn] as const));
+  for (const turn of live.providerTurns) {
+    const existing = turnById.get(turn.id);
+    if (!existing || turn.tokenUsage !== undefined || existing.tokenUsage === undefined) {
+      turnById.set(turn.id, turn);
+    }
+  }
+
+  const msgById = new Map(full.messages.map((m) => [m.id, m] as const));
+  for (const message of live.messages) {
+    const existing = msgById.get(message.id);
+    if (!existing || message.text.length >= existing.text.length) {
+      msgById.set(message.id, message);
+    }
+  }
+
+  const runById = new Map(full.runs.map((r) => [r.id, r] as const));
+  for (const run of live.runs) {
+    runById.set(run.id, run);
+  }
+
+  const attemptById = new Map(full.attempts.map((a) => [a.id, a] as const));
+  for (const attempt of live.attempts) {
+    attemptById.set(attempt.id, attempt);
+  }
+
+  const ptById = new Map(full.providerThreads.map((pt) => [pt.id, pt] as const));
+  for (const pt of live.providerThreads) {
+    ptById.set(pt.id, pt);
+  }
+
+  return {
+    ...live,
+    turnItems: Array.from(itemById.values()),
+    providerTurns: Array.from(turnById.values()),
+    messages: Array.from(msgById.values()),
+    runs: Array.from(runById.values()),
+    attempts: Array.from(attemptById.values()),
+    providerThreads: Array.from(ptById.values()),
+  };
+}
 
 export function estimateTokens(chars: number, charsPerToken = 4.0): number {
   if (chars <= 0) return 0;
@@ -266,26 +347,30 @@ function classifyDynamicTool(
 ): { readonly category: ContextCategoryId; readonly label: string } {
   const inp = asRecord(input);
   const normalized = toolName.trim();
+  const pathVal = stringField(inp, ["Path", "path", "filePath", "file_path"]);
   if (viewedImagePath) {
     return { category: "media", label: compactText(viewedImagePath) };
   }
-  if (SKILL_TOOL_RE.test(normalized)) {
+  if (SKILL_TOOL_RE.test(normalized) || (pathVal && SKILL_PATH_RE.test(pathVal))) {
     const skillName = stringField(inp, ["name", "skill", "id", "Path", "path"]);
     return { category: "skills", label: compactText(skillName || normalized) };
   }
-  if (MCP_TOOL_RE.test(normalized)) {
-    return { category: "mcp", label: compactText(normalized) };
+  if (pathVal && RULES_PATH_RE.test(pathVal)) {
+    return { category: "rules", label: compactText(pathVal) };
   }
   if (SUBAGENT_TOOL_RE.test(normalized)) {
     const desc = stringField(inp, ["Role", "role", "title", "description", "Prompt", "task"]);
     return { category: "agents", label: compactText(desc || normalized) };
+  }
+  if (MCP_TOOL_RE.test(normalized)) {
+    return { category: "mcp", label: compactText(normalized) };
   }
   if (SHELL_TOOL_RE.test(normalized)) {
     const cmd = stringField(inp, ["CommandLine", "command", "cmd", "toolSummary"]);
     return { category: "shell", label: compactText(cmd || normalized) };
   }
   if (FILE_TOOL_RE.test(normalized)) {
-    const path = stringField(inp, ["Path", "path", "filePath", "file_path", "pattern", "query"]);
+    const path = pathVal || stringField(inp, ["pattern", "query"]);
     return { category: "files", label: compactText(path || normalized) };
   }
   const summary = stringField(inp, ["toolSummary", "query", "url", "path", "title"]);
@@ -847,9 +932,14 @@ export function analyzeThreadContext(input: AnalyzeThreadContextInput): ContextS
     }
   }
   const skillNames: string[] = [];
+  let skillsCatalogChars = 0;
   if (provider?.skills) {
     for (const skill of provider.skills) {
-      if (skill.name) skillNames.push(skill.name);
+      if (skill.name && skill.enabled) {
+        skillNames.push(skill.name);
+        skillsCatalogChars +=
+          skill.name.length + (skill.description?.length ?? 0) + (skill.path?.length ?? 0) + 16;
+      }
     }
   }
 
@@ -857,6 +947,71 @@ export function analyzeThreadContext(input: AnalyzeThreadContextInput): ContextS
   const measured = contextWindow && contextWindow.usedTokens > 0 ? contextWindow.usedTokens : 0;
   const rawMax = contextWindow?.maxTokens ?? null;
   const limit: number | null = rawMax !== null && rawMax > 0 ? rawMax : null;
+
+  // Attribute enabled provider skill catalog descriptions into Setup -> Skills when there is
+  // unattributed prompt headroom, matching how harnesses inject the skills index every turn.
+  const preCatalogEst = Array.from(bucketsMap.values()).reduce((sum, b) => sum + b.estTok, 0);
+  const skillCatalogTok = estimateTokens(skillsCatalogChars, 3.5);
+  if (
+    skillNames.length > 0 &&
+    skillCatalogTok > 0 &&
+    (measured <= 0 || preCatalogEst + skillCatalogTok <= measured)
+  ) {
+    pushBucketItem(bucketsMap, rawItems, {
+      id: "setup:skills-catalog",
+      category: "skills",
+      slot: "setup",
+      label: `${msg("Loaded skills catalog")} (${skillNames.length})`,
+      meta: "skills catalog",
+      tokens: skillCatalogTok,
+      chars: skillsCatalogChars,
+      previewText: skillNames.join("\n"),
+      rawPayload: provider?.skills?.filter((s) => s.enabled) ?? skillNames,
+    });
+  }
+
+  // When a completed compaction omitted afterTokenCount and summary text (e.g. Claude native
+  // compaction), infer its baseline from the previous recorded compaction if headroom allows.
+  if (
+    compactionItem !== null &&
+    compactionItem.afterTokenCount === undefined &&
+    (compactionItem.summary?.length ?? 0) === 0
+  ) {
+    const prevWithCount = allActiveItems.findLast(
+      (it) =>
+        it.type === "compaction" &&
+        it.id !== compactionItem.id &&
+        it.afterTokenCount !== undefined &&
+        it.afterTokenCount > 0,
+    );
+    const currentEst = Array.from(bucketsMap.values()).reduce((sum, b) => sum + b.estTok, 0);
+    const headroom = measured > 0 ? Math.max(0, measured - currentEst) : 0;
+    const firstTurnMeasured = epochTurns[0]?.tokenUsage?.usedTokens ?? 0;
+    const fallbackCheckpoint =
+      prevWithCount && prevWithCount.type === "compaction" && prevWithCount.afterTokenCount
+        ? Math.min(prevWithCount.afterTokenCount, headroom)
+        : firstTurnMeasured > 0 && headroom > 0
+          ? Math.min(Math.round(firstTurnMeasured * 0.5), headroom)
+          : 0;
+    if (fallbackCheckpoint > 100) {
+      const compBucket = bucketsMap.get("compaction");
+      if (compBucket && compBucket.items.length > 0) {
+        const delta = fallbackCheckpoint - compBucket.estTok;
+        if (delta > 0) {
+          compBucket.estTok = fallbackCheckpoint;
+          const firstItem = compBucket.items[0]!;
+          const updatedItem: ContextItemDetail = {
+            ...firstItem,
+            tokens: fallbackCheckpoint,
+            meta: "compaction (inferred)",
+          };
+          compBucket.items[0] = updatedItem;
+          const rawIdx = rawItems.findIndex((r) => r.id === firstItem.id);
+          if (rawIdx >= 0) rawItems[rawIdx] = updatedItem;
+        }
+      }
+    }
+  }
 
   let estTotal = 0;
   for (const bucket of bucketsMap.values()) {

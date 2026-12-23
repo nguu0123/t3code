@@ -1,12 +1,12 @@
 import {
   ArchiveIcon,
   BellIcon,
+  BookOpenIcon,
   BotIcon,
   BrainIcon,
   FileCode2Icon,
   GraduationCapIcon,
   ImageIcon,
-  ListIcon,
   MessageSquareIcon,
   MoreHorizontalIcon,
   PlugIcon,
@@ -56,8 +56,8 @@ export function ContextCategoryIcon({
       return <BellIcon {...props} />;
     case "skills":
       return <GraduationCapIcon {...props} />;
-    case "tool_catalog":
-      return <ListIcon {...props} />;
+    case "rules":
+      return <BookOpenIcon {...props} />;
     case "mcp":
       return <PlugIcon {...props} />;
     case "system":
