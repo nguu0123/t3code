@@ -1,0 +1,223 @@
+name: Custom UI Release
+
+on:
+  schedule:
+    - cron: "15 4 * * *"
+  workflow_dispatch:
+    inputs:
+      target_tag:
+        description: "Upstream pingdotgg/t3code release tag (e.g. v0.1.17). Leave empty for latest stable."
+        required: false
+        default: ""
+      allow_nightly:
+        description: "Allow nightly upstream tags when target_tag is empty"
+        type: boolean
+        required: false
+        default: false
+      force_rebuild:
+        description: "Rebuild and overwrite release assets even if custom-ui-<tag> already exists"
+        type: boolean
+        required: false
+        default: false
+      branch:
+        description: "Fork feature branch containing the custom UI commits"
+        required: false
+        default: "feat/context-inspector-ui"
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: custom-ui-release-${{ github.event.inputs.target_tag || 'latest' }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    name: Rebase, test, and publish custom UI
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      BRANCH: ${{ github.event.inputs.branch || 'feat/context-inspector-ui' }}
+    steps:
+      - name: Resolve target upstream release tag
+        id: resolve
+        env:
+          INPUT_TAG: ${{ github.event.inputs.target_tag }}
+          ALLOW_NIGHTLY: ${{ github.event.inputs.allow_nightly }}
+          FORCE_REBUILD: ${{ github.event.inputs.force_rebuild }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$INPUT_TAG" ]]; then
+            TAG="v${INPUT_TAG#v}"
+          elif [[ "$ALLOW_NIGHTLY" == "true" ]]; then
+            TAG="$(gh api 'repos/pingdotgg/t3code/releases?per_page=20' \
+              --jq '[.[] | select(.draft == false)][0].tag_name')"
+          else
+            TAG="$(gh api 'repos/pingdotgg/t3code/releases?per_page=50' \
+              --jq '[.[] | select(.draft == false and .prerelease == false and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$")))][0].tag_name')"
+            if [[ -z "$TAG" || "$TAG" == "null" ]]; then
+              TAG="$(gh api 'repos/pingdotgg/t3code/tags?per_page=50' \
+                --jq '[.[] | select(.name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))][0].name')"
+            fi
+          fi
+
+          if [[ -z "$TAG" || "$TAG" == "null" ]]; then
+            echo "Failed to resolve an upstream release tag." >&2
+            exit 1
+          fi
+
+          RELEASE_TAG="custom-ui-${TAG}"
+          EXISTS="false"
+          if gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            EXISTS="true"
+          fi
+
+          SKIP="false"
+          if [[ "$EXISTS" == "true" && "$FORCE_REBUILD" != "true" ]]; then
+            SKIP="true"
+          fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "skip=${SKIP}" >> "$GITHUB_OUTPUT"
+          echo "Resolved upstream tag: ${TAG} (release ${RELEASE_TAG}, exists=${EXISTS}, skip=${SKIP})"
+
+      - name: Checkout custom UI branch
+        if: steps.resolve.outputs.skip != 'true'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ env.BRANCH }}
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Rebase custom UI branch onto upstream tag
+        id: rebase
+        if: steps.resolve.outputs.skip != 'true'
+        env:
+          TARGET_TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote remove upstream 2>/dev/null || true
+          git remote add upstream https://github.com/pingdotgg/t3code.git
+          git fetch upstream --tags
+
+          if ! git rev-parse --verify "refs/tags/${TARGET_TAG}" >/dev/null 2>&1; then
+            echo "Upstream tag ${TARGET_TAG} does not exist." >&2
+            exit 1
+          fi
+
+          if git merge-base --is-ancestor "refs/tags/${TARGET_TAG}" HEAD; then
+            echo "Branch ${BRANCH} is already based on ${TARGET_TAG}; no rebase needed."
+            echo "rebased=false" >> "$GITHUB_OUTPUT"
+            echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          OLD_BASE="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' HEAD 2>/dev/null || true)"
+          echo "Rebasing ${BRANCH} onto ${TARGET_TAG} (previous base tag: ${OLD_BASE:-auto})..."
+
+          set +e
+          if [[ -n "$OLD_BASE" ]]; then
+            git rebase --onto "refs/tags/${TARGET_TAG}" "refs/tags/${OLD_BASE}"
+          else
+            git rebase "refs/tags/${TARGET_TAG}"
+          fi
+          REBASE_STATUS=$?
+          set -e
+
+          if [[ "$REBASE_STATUS" -ne 0 ]]; then
+            CONFLICTS="$(git diff --name-only --diff-filter=U || true)"
+            git rebase --abort || true
+
+            ISSUE_TITLE="Custom UI rebase conflict on ${TARGET_TAG}"
+            ISSUE_BODY="$(printf 'Automatic rebase of `%s` onto `pingdotgg/t3code@%s` hit merge conflicts.\n\n### Conflicting files\n```\n%s\n```\n\n### How to resolve\n```sh\ngit fetch upstream --tags\ngit checkout %s\ngit rebase %s\n# resolve conflicts, run tests, then:\ngit push --force-with-lease origin %s\n```\n\nAfter pushing, re-run the **Custom UI Release** workflow for `%s`.\n' \
+              "$BRANCH" "$TARGET_TAG" "${CONFLICTS:-unknown}" "$BRANCH" "$TARGET_TAG" "$BRANCH" "$TARGET_TAG")"
+
+            EXISTING_ISSUE="$(gh issue list --repo "${{ github.repository }}" --state open --search "\"${ISSUE_TITLE}\" in:title" --json number --jq '.[0].number // empty')"
+            if [[ -n "$EXISTING_ISSUE" ]]; then
+              gh issue comment "$EXISTING_ISSUE" --repo "${{ github.repository }}" --body "$ISSUE_BODY"
+            else
+              gh issue create --repo "${{ github.repository }}" --title "$ISSUE_TITLE" --body "$ISSUE_BODY"
+            fi
+            echo "Rebase failed due to conflicts; recorded in GitHub Issues." >&2
+            exit 1
+          fi
+
+          echo "rebased=true" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Vite+ and web dependencies
+        if: steps.resolve.outputs.skip != 'true'
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: "--filter @t3tools/web..."
+
+      - name: Run Context inspector unit tests
+        if: steps.resolve.outputs.skip != 'true'
+        run: |
+          vp test run \
+            apps/web/src/components/context/treemapLayout.test.ts \
+            apps/web/src/components/context/contextAnalyzer.test.ts
+
+      - name: Build custom web frontend
+        if: steps.resolve.outputs.skip != 'true'
+        working-directory: apps/web
+        run: |
+          vp build
+          test -f dist/index.html
+
+      - name: Push rebased feature branch
+        if: steps.resolve.outputs.skip != 'true' && steps.rebase.outputs.rebased == 'true'
+        run: |
+          set -euo pipefail
+          git push --force-with-lease origin "HEAD:${BRANCH}"
+
+      - name: Package and publish GitHub Release
+        if: steps.resolve.outputs.skip != 'true'
+        env:
+          TARGET_TAG: ${{ steps.resolve.outputs.tag }}
+          RELEASE_TAG: ${{ steps.resolve.outputs.release_tag }}
+          COMMIT_SHA: ${{ steps.rebase.outputs.sha }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="$RUNNER_TEMP/custom-ui-release"
+          mkdir -p "$OUT_DIR"
+
+          ARCHIVE="t3code-web-dist-${TARGET_TAG}.tar.gz"
+          tar -czf "${OUT_DIR}/${ARCHIVE}" -C apps/web/dist .
+          (cd "$OUT_DIR" && sha256sum "$ARCHIVE" > SHA256SUMS.txt)
+
+          jq -n \
+            --arg upstreamTag "$TARGET_TAG" \
+            --arg releaseTag "$RELEASE_TAG" \
+            --arg branch "$BRANCH" \
+            --arg commitSha "$COMMIT_SHA" \
+            --arg archive "$ARCHIVE" \
+            --arg builtAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{upstreamTag: $upstreamTag, releaseTag: $releaseTag, branch: $branch, commitSha: $commitSha, archive: $archive, builtAt: $builtAt}' \
+            > "${OUT_DIR}/manifest.json"
+
+          NOTES="$(printf 'Prebuilt T3 Code custom web frontend (`apps/web/dist`) based on `pingdotgg/t3code@%s` (commit `%s`).\n\n### Quick sync on macOS / Linux\n```sh\n./sync-custom-ui.sh --version %s\n```\n' \
+            "$TARGET_TAG" "${COMMIT_SHA:0:8}" "$TARGET_TAG")"
+
+          ASSETS=("${OUT_DIR}/${ARCHIVE}" "${OUT_DIR}/SHA256SUMS.txt" "${OUT_DIR}/manifest.json")
+          if [[ -f scripts/sync-custom-ui.sh ]]; then
+            cp scripts/sync-custom-ui.sh "${OUT_DIR}/sync-custom-ui.sh"
+            ASSETS+=("${OUT_DIR}/sync-custom-ui.sh")
+          fi
+
+          if gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --repo "${{ github.repository }}" --clobber
+            gh release edit "$RELEASE_TAG" --repo "${{ github.repository }}" --notes "$NOTES"
+          else
+            gh release create "$RELEASE_TAG" "${ASSETS[@]}" \
+              --repo "${{ github.repository }}" \
+              --target "$BRANCH" \
+              --title "Custom UI (${TARGET_TAG})" \
+              --notes "$NOTES"
+          fi
